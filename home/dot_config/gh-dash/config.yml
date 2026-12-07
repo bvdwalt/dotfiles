@@ -1,0 +1,130 @@
+# Previous version: config.yml.bak-2026-12-07
+prSections:
+  # Work (hadriansecurity)
+  - title: "Work: approved, merge me"
+    filters: >-
+      is:open author:@me org:hadriansecurity
+      -is:draft review:approved
+  - title: "Work: changes requested"
+    filters: >-
+      is:open author:@me org:hadriansecurity
+      review:changes_requested
+  - title: "Work: CI failing"
+    filters: >-
+      is:open author:@me org:hadriansecurity
+      status:failure
+  - title: "Work: all mine"
+    filters: is:open author:@me org:hadriansecurity
+  - title: "Work: review requested"
+    filters: is:open user-review-requested:@me org:hadriansecurity
+  - title: "Work: merged 2w"
+    filters: >-
+      is:merged author:@me org:hadriansecurity
+      merged:>={{ nowModify "-2w" }}
+  # Personal (everything outside hadriansecurity)
+  - title: "Personal: mine"
+    filters: is:open author:@me -org:hadriansecurity
+  - title: "Personal: bot PRs"
+    filters: >-
+      is:open archived:false
+      user:bvdwalt user:jigsmiths user:Zwoop-Labs
+      author:app/dependabot author:app/renovate
+
+issuesSections:
+  - title: My Issues
+    filters: is:open author:@me
+  - title: Assigned
+    filters: is:open assignee:@me
+  - title: Involved
+    filters: is:open involves:@me -author:@me
+
+notificationsSections:
+  - title: All
+    filters: ""
+  - title: Participating
+    filters: reason:participating
+  - title: Mentioned
+    filters: reason:mention
+  - title: Review Requested
+    filters: reason:review-requested
+
+repoPaths:
+  hadriansecurity/*: ~/src/work/*
+  Zwoop-Labs/*: ~/src/personal/*
+  bvdwalt/*: ~/src/personal/*
+  jigsmiths/*: ~/src/personal/*
+
+keybindings:
+  prs:
+    - key: T
+      name: review threads (who owes a reply)
+      command: ~/.config/gh-dash/threads.sh {{.RepoName}} {{.PrNumber}}
+
+defaults:
+  preview:
+    open: true
+    width: 0.45
+  prsLimit: 30
+  prApproveComment: LGTM
+  issuesLimit: 20
+  notificationsLimit: 20
+  view: prs
+  refetchIntervalMinutes: 5
+  layout:
+    prs:
+      updatedAt:
+        width: 5
+      createdAt:
+        hidden: true
+      repo:
+        width: 20
+      author:
+        width: 15
+      authorIcon:
+        hidden: false
+      reviewStatus:
+        width: 3
+      ci:
+        width: 3
+      conflicts:
+        width: 3
+      numComments:
+        width: 6
+      assignees:
+        hidden: true
+      base:
+        hidden: true
+      lines:
+        width: 15
+    issues:
+      updatedAt:
+        width: 5
+      createdAt:
+        width: 5
+      repo:
+        width: 15
+      creator:
+        width: 10
+      creatorIcon:
+        hidden: false
+      assignees:
+        width: 20
+        hidden: true
+
+repo:
+  branchesRefetchIntervalSeconds: 30
+  prsRefetchIntervalSeconds: 60
+
+theme:
+  ui:
+    sectionsShowCount: true
+    table:
+      showSeparator: true
+      compact: false
+
+pager:
+  diff: ""
+confirmQuit: false
+showAuthorIcons: true
+smartFilteringAtLaunch: true
+includeReadNotifications: true

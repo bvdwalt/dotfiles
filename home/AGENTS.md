@@ -72,6 +72,7 @@ When I correct a mistake, add or update its row. If the rule was already here wi
 | No em or en dashes in commits, PR text, gh comments or Linear posts | `~/.claude/hooks/no-em-dash.sh` blocks the call |
 | Change files with Edit or Write, not `sed -i`, `perl -i`, python writes or heredocs | `~/.claude/hooks/no-scripted-edits.sh` blocks the call |
 | Commit and branch only from a worktree | `~/.claude/hooks/primary-checkout.sh` |
+| New branches start from a freshly fetched remote ref | `~/.claude/hooks/fresh-base.sh` blocks the call |
 | Conventional Commits subjects | `~/.claude/hooks/check-conventional.sh` |
 | No GNU `timeout` | `~/.claude/hooks/no-gnu-timeout.sh` |
 | Show drafts before posting or pushing | `ask` permissions on `git push`, `gh pr create/edit/comment/review` and `gh api` writes |

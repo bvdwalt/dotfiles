@@ -59,6 +59,11 @@ keybindings:
     - key: T
       name: review threads (who owes a reply)
       command: ~/.config/gh-dash/threads.sh {{.RepoName}} {{.PrNumber}}
+    - key: M
+      name: auto-merge when checks pass
+      command: >-
+        gh pr merge --auto --merge {{.PrNumber}} --repo {{.RepoName}};
+        printf '\npress enter '; read _
 
 defaults:
   preview:

@@ -1,6 +1,6 @@
 {
   "env": {
-    "KUBECONFIG": "{{ .chezmoi.homeDir }}/.kube/altair.yaml:{{ .chezmoi.homeDir }}/.kube/eks-development.yaml:{{ .chezmoi.homeDir }}/.kube/eks-production.yaml"
+    "KUBECONFIG": "{{ .chezmoi.homeDir }}/.kube/config:{{ .chezmoi.homeDir }}/.kube/altair.yaml:{{ .chezmoi.homeDir }}/.kube/eks-development.yaml:{{ .chezmoi.homeDir }}/.kube/eks-production.yaml"
   },
   "attribution": {
     "commit": "",

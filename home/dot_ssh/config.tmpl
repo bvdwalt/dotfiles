@@ -21,13 +21,13 @@ Host truenas.local
 {{- if .isWork }}
 
 Host jump-k8s-dev
-  HostName {{ onepasswordRead "op://Private/jump-hosts/dev_hostname" "my.1password.eu" }}
+  HostName {{ includeTemplate "secret" (list "jump-hosts" "dev_hostname") }}
   User jumpuser
   IdentityFile ~/.ssh/jumpserver-ssh.pub
   IdentitiesOnly yes
 
 Host jump-k8s-prd
-  HostName {{ onepasswordRead "op://Private/jump-hosts/prd_hostname" "my.1password.eu" }}
+  HostName {{ includeTemplate "secret" (list "jump-hosts" "prd_hostname") }}
   User jumpuser
   IdentityFile ~/.ssh/jumpserver-ssh.pub
   IdentitiesOnly yes

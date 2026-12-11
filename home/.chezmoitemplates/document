@@ -1,0 +1,2 @@
+{{- /* Usage: includeTemplate "document" "item". Like secret, but for a whole file. */ -}}
+{{- onepasswordDocument . "Private" "my.1password.eu" -}}

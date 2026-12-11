@@ -1,0 +1,11 @@
+set -gx HOMEBREW_GITHUB_API_TOKEN {{ onepasswordRead "op://Private/shell-env/homebrew_github_token" "my.1password.eu" | quote }}
+
+set -gx KUBECONFIG "$HOME/.kube/altair.yaml:$HOME/.kube/raspi.yaml:$HOME/.kube/eks-production.yaml:$HOME/.kube/eks-development.yaml"
+
+set -gx GITHUB_USERNAME "bvdwalt"
+{{- if .isWork }}
+set -gx HANGFIRE_REGISTRY_USERNAME {{ onepasswordRead "op://Private/shell-env-work/hangfire_registry_username" "my.1password.eu" | quote }}
+set -gx HANGFIRE_REGISTRY_PASSWORD {{ onepasswordRead "op://Private/shell-env-work/hangfire_registry_password" "my.1password.eu" | quote }}
+
+fish_add_path "$HOME/src/work/aa-scripts/bin"
+{{- end }}

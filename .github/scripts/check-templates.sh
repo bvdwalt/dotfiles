@@ -7,6 +7,19 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 src="$root/home"
 out=${OUT_DIR:-$(mktemp -d)}
 
+# CI has no 1Password, so onepasswordRead gets a placeholder from a stub op
+stub=$(mktemp -d)
+cat > "$stub/op" <<'EOF'
+#!/bin/sh
+case $1 in
+  --version) echo 2.30.0 ;;
+  account) echo '[{"url":"my.1password.eu","email":"ci@example.invalid","user_uuid":"CI","account_uuid":"CI"}]' ;;
+  *) printf placeholder.invalid ;;
+esac
+EOF
+chmod +x "$stub/op"
+export PATH="$stub:$PATH"
+
 declare -A cases=(
   [darwin-work]='{"isArch":false,"isFedora":false,"isWork":true,"chezmoi":{"os":"darwin"}}'
   [darwin-personal]='{"isArch":false,"isFedora":false,"isWork":false,"chezmoi":{"os":"darwin"}}'

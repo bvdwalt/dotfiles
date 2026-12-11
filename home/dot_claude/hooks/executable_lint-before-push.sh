@@ -2,9 +2,14 @@
 # Runs the repo's linters before git push / gh pr create so "lint is clean" claims are real.
 input=$(cat)
 cmd=$(jq -r '.tool_input.command // empty' <<<"$input")
-[[ $cmd =~ (git\ push|gh\ pr\ create) ]] || exit 0
+env_re='([A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|]*[[:space:]]+)*'
+full_re="^((.*[;&|(])?)[[:space:]]*${env_re}(git[[:space:]]+(-C[[:space:]]+([^[:space:];&|]+)[[:space:]]+)?push|gh[[:space:]]+pr[[:space:]]+create)([[:space:]]|$)"
+[[ $cmd =~ $full_re ]] || exit 0
+before=${BASH_REMATCH[1]}
+git_c=${BASH_REMATCH[6]}
 
-cd "$(jq -r '.cwd' <<<"$input")" || exit 0
+source "$(dirname "${BASH_SOURCE[0]}")/command-dir.sh"
+cd "$(command_dir "$before" "$git_c" "$(jq -r '.cwd // empty' <<<"$input")")" || exit 0
 root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 cd "$root" || exit 0
 

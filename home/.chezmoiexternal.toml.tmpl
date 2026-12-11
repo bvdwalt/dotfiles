@@ -1,0 +1,7 @@
+{{- if or .isArch .isFedora }}
+{{- $nerdFontsVersion := "v3.2.1" }}
+[".local/share/fonts/NerdFonts"]
+    type = "archive"
+    url = "https://github.com/ryanoasis/nerd-fonts/releases/download/{{ $nerdFontsVersion }}/FiraCode.zip"
+    include = ["*.ttf"]
+{{- end }}

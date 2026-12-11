@@ -1,6 +1,7 @@
 set -gx HOMEBREW_GITHUB_API_TOKEN {{ includeTemplate "secret" (list "shell-env" "homebrew_github_token") | quote }}
 
-set -gx KUBECONFIG "$HOME/.kube/altair.yaml:$HOME/.kube/raspi.yaml:$HOME/.kube/eks-production.yaml:$HOME/.kube/eks-development.yaml"
+# kubectl saves the current context to the first file, so it stays out of the ones chezmoi manages
+set -gx KUBECONFIG "$HOME/.kube/config:$HOME/.kube/altair.yaml:$HOME/.kube/eks-production.yaml:$HOME/.kube/eks-development.yaml"
 
 set -gx GITHUB_USERNAME "bvdwalt"
 {{- if .isWork }}

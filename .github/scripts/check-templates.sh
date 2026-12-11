@@ -68,7 +68,8 @@ for c in "${selected[@]}"; do
     rel=${f#"$src"/}
     dest="$dir/${rel%.tmpl}"
     mkdir -p "$(dirname "$dest")"
-    if [[ $f == *.tmpl ]]; then
+    # A modify template renders as if the target were missing, so its output is the managed defaults
+    if [[ $f == *.tmpl || $(basename "$f") == modify_* ]]; then
       chezmoi execute-template -S "$src" --override-data "$data" < "$f" > "$dest" 2> "$dest.err" \
         || { fail "render: $rel"; cat "$dest.err"; continue; }
     else

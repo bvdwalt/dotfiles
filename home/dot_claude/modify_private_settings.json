@@ -1,0 +1,7 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /* Managed top-level keys replace the live ones; keys Claude Code writes, like model, are kept */ -}}
+{{- $settings := fromJson (default "{}" (get .chezmoi "stdin")) -}}
+{{- range $key, $value := includeTemplate "claude-settings.json" . | fromJson -}}
+{{-   $settings = setValueAtPath $key $value $settings -}}
+{{- end -}}
+{{ toPrettyJson $settings -}}

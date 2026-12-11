@@ -9,8 +9,8 @@ block() {
   exit 2
 }
 
-grep -qE '(^|[;&|(]|[[:space:]])sed[[:space:]]+(-[a-zA-Z]*i|--in-place)' <<<"$cmd" && block "sed -i"
-grep -qE '(^|[;&|(]|[[:space:]])perl[[:space:]]+-[a-zA-Z]*i' <<<"$cmd" && block "perl -i"
+grep -qE '(^|[;&|(]|[[:space:]])sed[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*(-[a-zA-Z]*i|--in-place)' <<<"$cmd" && block "sed -i"
+grep -qE '(^|[;&|(]|[[:space:]])(perl|ruby)[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*i' <<<"$cmd" && block "perl/ruby -i"
 
 if grep -qE '(^|[;&|(]|[[:space:]])python3?[[:space:]]' <<<"$cmd" &&
   grep -qE "open\([^)]*['\"][wa]\+?['\"]|\.write_text\(|\.write_bytes\(" <<<"$cmd"; then

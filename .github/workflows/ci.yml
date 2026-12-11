@@ -32,6 +32,13 @@ jobs:
       - name: Render and lint templates
         run: .github/scripts/check-templates.sh "${{ matrix.case }}"
 
+  hooks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test Claude Code hooks
+        run: bash .github/scripts/test-hooks.sh
+
   packages:
     runs-on: ubuntu-latest
     steps:

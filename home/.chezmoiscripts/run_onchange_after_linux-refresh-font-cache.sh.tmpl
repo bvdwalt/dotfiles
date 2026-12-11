@@ -1,0 +1,6 @@
+{{ if or .isArch .isFedora -}}
+#!/bin/bash
+# Reruns when the font external changes: {{ include ".chezmoiexternal.toml.tmpl" | sha256sum }}
+set -euo pipefail
+fc-cache -f "$HOME/.local/share/fonts/NerdFonts"
+{{ end -}}

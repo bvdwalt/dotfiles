@@ -1,0 +1,8 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /* Only extras are managed; LazyVim owns the rest once the file exists */ -}}
+{{- $managed := includeTemplate "lazyvim.json" . | fromJson -}}
+{{- with get .chezmoi "stdin" -}}
+{{ setValueAtPath "extras" $managed.extras (fromJson .) | toPrettyJson }}
+{{- else -}}
+{{ toPrettyJson $managed }}
+{{- end -}}

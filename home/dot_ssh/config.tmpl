@@ -21,13 +21,13 @@ Host truenas.local
 {{- if .isWork }}
 
 Host jump-k8s-dev
-  HostName {{ output "sh" "-c" (printf "sops -d --extract '[\"dev_hostname\"]' %s/../secrets/jump-hosts.sops.yaml 2>/dev/null || echo unresolved.invalid" .chezmoi.sourceDir) | trim }}
+  HostName {{ onepasswordRead "op://Private/jump-hosts/dev_hostname" "my.1password.eu" }}
   User jumpuser
   IdentityFile ~/.ssh/jumpserver-ssh.pub
   IdentitiesOnly yes
 
 Host jump-k8s-prd
-  HostName {{ output "sh" "-c" (printf "sops -d --extract '[\"prd_hostname\"]' %s/../secrets/jump-hosts.sops.yaml 2>/dev/null || echo unresolved.invalid" .chezmoi.sourceDir) | trim }}
+  HostName {{ onepasswordRead "op://Private/jump-hosts/prd_hostname" "my.1password.eu" }}
   User jumpuser
   IdentityFile ~/.ssh/jumpserver-ssh.pub
   IdentitiesOnly yes

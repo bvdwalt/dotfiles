@@ -20,9 +20,8 @@ Derive a concise PR title and description from the branch commits, show it for c
    - If there are staged changes, draft a conventional commit message for them following ~/.claude/skills/commit-draft/SKILL.md. Include the staged changes in the PR title and body.
    - If there are only unstaged changes, ask which to include before continuing. Do not stage anything yourself.
 3. If a PR already exists, report its URL and stop.
-4. Derive the PR title:
-   - Short, imperative, max ~72 chars
-   - If a Linear ticket ID is in the branch name (e.g. `feature/prod-7450-...`), include it: `[PROD-7450] Title here`
+4. Derive the PR title: a Conventional Commits subject, imperative, 72 characters at most. A hook rejects anything else.
+   - If a Linear ticket ID is in the branch name (e.g. `feature/prod-7450-...`), mention it in the body, not the title.
 5. Write the PR body with these sections only, keeping each section tight:
    - **What**: 2 to 4 bullet points describing what changed (not how)
    - **Why**: 1 to 2 sentences on motivation (omit if obvious from title)

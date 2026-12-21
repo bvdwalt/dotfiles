@@ -1,11 +1,11 @@
 ## Communication
 
 ### Drafting rule
-Always draft PR replies, review comments, commit messages, Linear updates, and any user-facing text for my approval BEFORE posting or committing. Never post to GitHub/Linear or run `git commit` without showing me the draft first.
+Draft PR replies, review comments, commit messages, Linear updates, and any other user-facing text for my approval before posting or committing. Don't post to GitHub/Linear or run `git commit` until I've seen the draft.
 
 ## Writing style
 
-Be concise by default. Never use em dashes anywhere: chat, code, comments, commit messages, PR text, docs. Prefer short paragraphs and bullet lists. A commit message gets a one-line subject and at most 3 bullets. Keep PR replies and docs to half the length you first think is right. I'll ask for more if I need it.
+Be concise by default. Never use em dashes anywhere: chat, code, comments, commit messages, PR text, docs. Prefer short paragraphs and bullet lists. A commit message gets a one-line subject and at most 3 bullets. PR replies and docs say what the reader needs to act on, then stop. I'll ask for more if I need it.
 
 ## How to start a task
 
@@ -14,7 +14,7 @@ Before implementing or searching the codebase, confirm what I'm asking for. It's
 
 # General rules
 
-- Do NOT modify existing working code unless explicitly asked. When fixing a bug or adding a feature, limit changes to the specific area requested.
+- Leave working code alone unless I ask. When fixing a bug or adding a feature, limit changes to the specific area requested.
 - Prefer the simplest approach first. Don't add Pydantic validators, complex abstractions, or over-engineered solutions when a simple inline fix works. Ask before choosing between approaches if unclear.
 - Change files with the Edit and Write tools, not python, sed, or heredoc scripts. Scripted edits skip review and add permission prompts.
 - Run the formatter, linter and tests that CI runs before calling work done. Enable the repo's git hooks once per clone if it has them.
@@ -25,7 +25,7 @@ Before implementing or searching the codebase, confirm what I'm asking for. It's
 - Comment only what the code can't say, in one line by default. Don't write a comment or doc comment that restates a name or type, unless the package is a public API. Never describe the change ("added X", "now uses Y").
 - Don't encode state in a nil pointer or an in-band sentinel such as `*bool`, `-1` or "zero means now". Use an explicit value, an enum or a set.
 - Name flag and magic number literals instead of writing `0x2`.
-- Run `/pstack:no-comments` on a branch's diff before opening a PR.
+- Before opening a PR, run the `pstack:comment-sicko` agent on the branch's diff and act on its accepted findings. (`/pstack:no-comments` does the same but only I can invoke it.)
 
 # Workflow
 
@@ -79,4 +79,4 @@ When I correct a mistake, add or update its row. If the rule was already here wi
 | Push and PR commands run as their own Bash call | Nothing. It's a judgment call. |
 | hadrian-platform needs .NET SDK 10 | SessionStart hook in `~/src/work/.agents/.claude/settings.local.json` sets `DOTNET_ROOT` and `PATH` |
 | Failing test first, including in subagent briefs | Nothing. It's a judgment call. |
-| Run `/pstack:no-comments` before a PR | Nothing. It's a judgment call. |
+| Run `pstack:comment-sicko` on the diff before a PR | Nothing. It's a judgment call. |

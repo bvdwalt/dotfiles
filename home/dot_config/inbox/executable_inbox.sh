@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Open PRs and Linear tickets in one list, sorted by who has to act next.
-# --plain prints the list without fzf.
 set -uo pipefail
 
 dir=$(cd "$(dirname "$0")" && pwd)
@@ -52,11 +50,11 @@ fetch_linear() {
     jq -e .data
 }
 
-# Rows are tab separated: display text, URL to open, PR URL, ticket URL, PR repo, PR number, base64 preview.
 format='
 def pad($n): . + (" " * ($n - length));
-def paint: {REPLY: "1;31", FIX: "33", MERGE: "32", REVIEW: "36", WAITING: "2", DRAFT: "2"}[.];
-(map(.key | length) | max // 0) as $key_width
+def paint: {"!": "1;33", REPLY: "1;31", FIX: "33", MERGE: "32", REVIEW: "36", WAITING: "2", DRAFT: "2"}[.];
+($warnings | split("\n") | map(select(. != "") | {state: "!", key: "", reasons: [], title: ., preview: .})) + .
+| (map(.key | length) | max // 0) as $key_width
 | (map(.reasons | join(", ") | length) | max // 0) as $reason_width
 | .[]
 | (if $color == "yes" then "\u001b[\(.state | paint)m\(.state | pad(7))\u001b[0m" else (.state | pad(7)) end) as $tag
@@ -65,51 +63,61 @@ def paint: {REPLY: "1;31", FIX: "33", MERGE: "32", REVIEW: "36", WAITING: "2", D
     (.preview | @base64) ]
 | @tsv'
 
-warn_row() {
-  printf '!        %s\t\t\t\t\t\t\n' "$1"
-}
-
 rows() {
-  local color=$1 github_pid linear_pid
+  local color=$1 github_pid linear_pid warnings=
   fetch_github >"$tmp/github.json" 2>/dev/null &
   github_pid=$!
   fetch_linear >"$tmp/linear.json" 2>/dev/null &
   linear_pid=$!
   wait "$github_pid" || {
     echo null >"$tmp/github.json"
-    warn_row "The GitHub fetch failed, so the list shows Linear only. Run gh auth status."
+    warnings+=$'The GitHub fetch failed, so the list shows Linear only. Run gh auth status.\n'
   }
   wait "$linear_pid" || {
     echo null >"$tmp/linear.json"
-    warn_row "The Linear fetch failed, so the list shows GitHub only. Check LINEAR_API_KEY in $linear_env."
+    warnings+="The Linear fetch failed, so the list shows GitHub only. Check LINEAR_API_KEY in $linear_env."$'\n'
   }
   jq -n --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --slurpfile github "$tmp/github.json" --slurpfile linear "$tmp/linear.json" \
     '{github: $github[0], linear: $linear[0], now: $now}' |
     jq -f "$dir/inbox.jq" |
-    jq -r --arg color "$color" "$format"
+    jq -r --arg color "$color" --arg warnings "$warnings" "$format"
 }
 
 browse() {
   local opener=xdg-open
   command -v open >/dev/null && opener=open
-  # fzf runs the bindings with $SHELL, and the snippets below are POSIX sh.
-  rows yes | SHELL=$(command -v bash) fzf --ansi --no-sort --layout=reverse \
+  local open_url='{2}' pr_url='{3}' ticket_url='{4}' pr_repo='{5}' pr_number='{6}' preview='{7}'
+  rows yes | fzf --ansi --no-sort --layout=reverse --with-shell='bash -c' \
     --delimiter='\t' --with-nth=1 \
     --header='enter open | ctrl-p PR | ctrl-l ticket | ctrl-t threads | ctrl-r refresh' \
-    --preview='printf %s {7} | base64 -d' --preview-window='down,40%,wrap' \
-    --bind="enter:execute-silent([ -n {2} ] && $opener {2})" \
-    --bind="ctrl-p:execute-silent([ -n {3} ] && $opener {3})" \
-    --bind="ctrl-l:execute-silent([ -n {4} ] && $opener {4})" \
-    --bind="ctrl-t:execute([ -n {5} ] && $threads {5} {6})" \
+    --preview="printf %s $preview | base64 -d" --preview-window='down,40%,wrap' \
+    --bind="enter:execute-silent([ -n $open_url ] && $opener $open_url)" \
+    --bind="ctrl-p:execute-silent([ -n $pr_url ] && $opener $pr_url)" \
+    --bind="ctrl-l:execute-silent([ -n $ticket_url ] && $opener $ticket_url)" \
+    --bind="ctrl-t:execute([ -n $pr_repo ] && $threads $pr_repo $pr_number)" \
     --bind="ctrl-r:reload(bash $self --rows)"
 }
 
+usage() {
+  cat <<'EOF'
+Usage: inbox.sh [--plain | --rows]
+Lists open PRs and Linear tickets, sorted by who has to act next.
+  no flag   open the list in fzf
+  --plain   print the list
+  --rows    print the tab-separated rows that fzf reads
+EOF
+}
+
 case ${1:-} in
+  '') browse ;;
   --plain)
     color=no
     [ -t 1 ] && color=yes
     rows "$color" | cut -f1 ;;
   --rows) rows yes ;;
-  *) browse ;;
+  -h | --help) usage ;;
+  *)
+    usage >&2
+    exit 2 ;;
 esac

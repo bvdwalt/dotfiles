@@ -1,5 +1,3 @@
-# Input: {github, linear, now}. github or linear may be null.
-
 def rank: {REPLY: 0, FIX: 1, MERGE: 2, REVIEW: 3, WAITING: 4, DRAFT: 5}[.];
 def epoch: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
 def oneline: gsub("\\s+"; " ") | .[0:300];

@@ -55,6 +55,10 @@ repoPaths:
   jigsmiths/*: ~/src/personal/*
 
 keybindings:
+  universal:
+    - key: I
+      name: inbox (PRs and Linear tickets by who has to act next)
+      command: ~/.config/inbox/inbox.sh
   prs:
     - key: T
       name: review threads (who owes a reply)

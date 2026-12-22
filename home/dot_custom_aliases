@@ -1,3 +1,4 @@
 alias ls="ls -lah"
 alias lazy="lazygit"
 alias lg="lazygit"
+alias inbox="~/.config/inbox/inbox.sh"

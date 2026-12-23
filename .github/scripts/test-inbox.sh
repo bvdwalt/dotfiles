@@ -21,6 +21,7 @@ def ticket($id; $overrides):
     attachments: {nodes: []}, comments: {nodes: []} } * $overrides;
 def ticket($id): ticket($id; {});
 def attached($numbers): {attachments: {nodes: [[$numbers] | flatten[] | {url: "https://github.com/acme/app/pull/\(.)"}]}};
+def merged($n): {url: "https://github.com/acme/app/pull/\($n)", metadata: {status: "merged"}};
 def comment($who; $day):
   { body: "text", url: "https://linear.app/acme/issue/T#c\($day)", createdAt: "2026-12-\($day)T09:00:00.000Z",
     user: {id: "u-\($who)", name: $who}, reactions: [] };
@@ -92,6 +93,15 @@ case("a QA ticket without comments or a PR";
 case("rows sort a QA ticket between approved and review requested";
   input([pr(1; {reviewDecision: "APPROVED"})]; [pr(2; {author: {login: "alice"}})]; [ticket("T-1"; {state: {name: "QA"}})]; []);
   ["MERGE app#1: approved", "TEST T-1: QA", "REVIEW app#2: review requested by alice"]),
+case("an in-progress ticket whose only PR is merged";
+  tickets([ticket("T-1"; {attachments: {nodes: [merged(1)]}})]);
+  ["TEST T-1: In Progress, PR merged"]),
+case("a QA ticket whose PR is merged";
+  tickets([ticket("T-1"; {state: {name: "QA"}, attachments: {nodes: [merged(1)]}})]);
+  ["TEST T-1: QA"]),
+case("an in-progress ticket with a merged PR and an open PR";
+  input([pr(2)]; []; [ticket("T-1"; {attachments: {nodes: [merged(1), {url: "https://github.com/acme/app/pull/2"}]}})]; []);
+  ["WAITING T-1: waiting on review"]),
 case("a backlog ticket with an open PR";
   input([pr(1)]; []; [ticket("T-1"; attached(1) * {state: {name: "Backlog", type: "backlog"}})]; []);
   ["WAITING T-1: waiting on review, ticket in Backlog"]),

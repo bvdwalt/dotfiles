@@ -80,9 +80,11 @@ def pr_key: "\(.repository.nameWithOwner | split("/")[1])#\(.number)";
         | ([ticket_signals]
            + [ $pr | values | pr_key as $pr_key | pr_signals[]
                | if $several then .reason = "\($pr_key) \(.reason)" else . end ]) as $signals
-        | row(.identifier; .title;
-              (if ($signals | length) > 0 then $signals else [{state: (if .state.name == "QA" then "TEST" else "WAITING" end), reason: .state.name, url}] end);
-              $pr; .)
+        | ( if .state.name == "QA" then {state: "TEST", reason: .state.name, url}
+            elif $started and any(.attachments.nodes[]; .metadata.status == "merged")
+            then {state: "TEST", reason: "\(.state.name), PR merged", url}
+            else {state: "WAITING", reason: .state.name, url} end ) as $unsignalled
+        | row(.identifier; .title; (if ($signals | length) > 0 then $signals else [$unsignalled] end); $pr; .)
         | .reasons += (if $started then [] else ["ticket in \($t.state.name)"] end) ),
       ( $nominated[] | [ticket_signals] as $signals | select($signals | length > 0)
         | row(.identifier; .title; $signals; null; .) ),

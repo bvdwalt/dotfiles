@@ -26,7 +26,7 @@ linear_query='
 query{
   viewer{
     id
-    assignedIssues(first:100, filter:{state:{type:{in:["triage","backlog","unstarted","started"]}}}){nodes{...ticket attachments(first:10){nodes{url}}}}
+    assignedIssues(first:100, filter:{state:{type:{in:["triage","backlog","unstarted","started"]}}}){nodes{...ticket attachments(first:10){nodes{url metadata}}}}
   }
   notifications(first:50){nodes{type readAt createdAt ... on IssueNotification{issue{...ticket}}}}
 }

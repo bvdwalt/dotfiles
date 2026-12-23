@@ -162,6 +162,12 @@ run_tab_hook "$primary"
 expect_tab 'repo Reordered keys'
 
 new_tab 'Window 3f256aa5'
+long_word=$(printf 'x%.0s' {1..122})
+add_title "$long_word tail"
+run_tab_hook "$primary"
+expect_tab "repo $long_word"
+
+new_tab 'Window 3f256aa5'
 add_title 'Offline'
 add_pr acme/platform 10
 run_tab_hook "$primary"

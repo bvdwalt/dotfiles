@@ -64,7 +64,9 @@ fi
 title=$(last_record custom-title | jq -r '.customTitle // empty')
 [[ -n $title ]] || title=$(last_record ai-title | jq -r '.aiTitle // empty')
 
-name=$(printf '%s %s %s' "$ticket" "$place" "$title" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')
+rex_label_max=128
+name=$(printf '%s %s %s' "$ticket" "$place" "$title" | tr -s '[:space:]' ' ' | sed 's/^ //' |
+  jq -Rrs --argjson max "$rex_label_max" '.[:$max] | sub("\\s+$"; "")')
 [[ -n $name && $name != "$label" ]] || exit 0
 rex window rename "$window" "$name" -s "$REX_BLOCK" >/dev/null 2>&1 && printf '%s' "$name" > "$last_label_file"
 exit 0

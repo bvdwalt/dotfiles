@@ -51,6 +51,14 @@ Before implementing or searching the codebase, confirm what I'm asking for. It's
 - Run the linters and type checkers that CI uses. Quote their output before claiming code is clean.
 - For anything that writes to a live system or external data, dry-run first and show me the planned changes.
 
+# SQL
+
+- Run SQL with `olifant psql`, or `db <env> <name>` for RDS, never `psql`. It takes psql's arguments and records each query, plan and timing.
+- Before you write or tune a query, run `olifant search <words>` to see what was tried. `olifant history <id>` lists every run of the same query and `olifant show <id>` prints its plan.
+- Put `--note "..."` before psql's own arguments on every run. olifant masks the values, so the note is the only record of them. Name the org or tenant, any other value that changes the result, and what you changed since the last attempt, such as `--note "org 1234, 30 days, after index on created_at"`.
+- olifant compares runs with different values as the same query. Check the earlier run's note before you trust a comparison.
+- Sessions are read-only. Ask me before you add `--write`.
+
 # Environment
 
 - `brw` is my own Homebrew-compatible client, not a typo for `brew`.

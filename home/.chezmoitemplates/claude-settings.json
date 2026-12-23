@@ -128,6 +128,11 @@
             "type": "command",
             "command": "~/.claude/hooks/lint-before-push.sh",
             "timeout": 300
+          },
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'command -v olifant >/dev/null 2>&1 || exit 0; exec olifant hook'",
+            "timeout": 5
           }
         ]
       }

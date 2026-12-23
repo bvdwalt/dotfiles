@@ -84,6 +84,109 @@ expect_hook lint-before-push.sh 2 "$clean" "cd $failing_typecheck && git push"
 expect_hook lint-before-push.sh 2 "$clean" "git -C $failing_typecheck push"
 expect_hook lint-before-push.sh 0 "$failing_typecheck" 'git commit -m "docs: say when to git push"'
 
+stubs="$tmp/stubs"
+mkdir -p "$stubs"
+cat > "$stubs/rex" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2" in
+  "block inspect") echo '{"block": {"window_id": "window:w1"}}' ;;
+  "window inspect")
+    jq -n --arg label "$(cat "$STUB_DIR/label")" '{label: $label, layers: [{layout: {split: {
+      before: {block_id: "block:first"}, after: {block_id: "block:second"}}}}]}' ;;
+  "window rename") printf '%s' "$4" > "$STUB_DIR/label" ;;
+esac
+EOF
+cat > "$stubs/gh" <<'EOF'
+#!/usr/bin/env bash
+echo call >> "$STUB_DIR/gh-calls"
+[[ -f $STUB_DIR/pr.json ]] && cat "$STUB_DIR/pr.json"
+EOF
+chmod +x "$stubs/rex" "$stubs/gh"
+
+new_tab() {
+  tab=$(mktemp -d "$tmp/tab.XXXX")
+  printf '%s' "$1" > "$tab/label"
+  : > "$tab/transcript.jsonl"
+}
+add_title() { jq -nc --arg t "$1" '{type: "ai-title", aiTitle: $t}' >> "$tab/transcript.jsonl"; }
+add_pr() { jq -nc --arg r "$1" --argjson n "$2" '{type: "pr-link", prRepository: $r, prNumber: $n}' >> "$tab/transcript.jsonl"; }
+pr_details() { jq -n --arg b "$1" --arg t "$2" '{headRefName: $b, title: $t}' > "$tab/pr.json"; }
+run_tab_hook() {
+  jq -n --arg t "$tab/transcript.jsonl" --arg d "$1" '{transcript_path: $t, cwd: $d}' |
+    PATH="$stubs:$PATH" STUB_DIR="$tab" XDG_STATE_HOME="$tab/state" REX_BLOCK="${2:-block:first}" \
+      bash "$hooks/executable_rex-tab-name.sh"
+}
+expect_tab() {
+  local got
+  got=$(cat "$tab/label")
+  if [[ $got != "$1" ]]; then
+    echo "FAIL rex-tab-name.sh: want '$1', got '$got'"
+    failures=$((failures + 1))
+  fi
+}
+
+new_tab 'Window 3f256aa5'
+add_title 'Slow deletes'
+run_tab_hook "$primary"
+expect_tab 'repo Slow deletes'
+add_pr acme/platform 7
+pr_details feature/esc-3009-slow-deletes 'fix: speed up deletes'
+run_tab_hook "$primary"
+expect_tab 'ESC-3009 platform#7 Slow deletes'
+run_tab_hook "$primary"
+if [[ $(wc -l < "$tab/gh-calls") -ne 1 ]]; then
+  echo "FAIL rex-tab-name.sh: the PR lookup isn't cached"
+  failures=$((failures + 1))
+fi
+add_pr acme/dashboard 8
+pr_details chore/loading 'feat: loading state (PROD-9500)'
+run_tab_hook "$primary"
+expect_tab 'PROD-9500 dashboard#8 Slow deletes'
+printf 'my name' > "$tab/label"
+run_tab_hook "$primary"
+expect_tab 'my name'
+
+new_tab 'Window 3f256aa5'
+add_title 'Bump hashes'
+add_pr acme/platform 9
+pr_details chore/sha-256 'fix: use SHA-256'
+run_tab_hook "$primary"
+expect_tab 'platform#9 Bump hashes'
+pr_details chore/sha-256 'fix: use SHA-256 (PROD-9512)'
+run_tab_hook "$primary"
+expect_tab 'PROD-9512 platform#9 Bump hashes'
+
+new_tab 'Window 3f256aa5'
+echo '{"aiTitle":"Reordered keys","type":"ai-title"}' >> "$tab/transcript.jsonl"
+run_tab_hook "$primary"
+expect_tab 'repo Reordered keys'
+
+new_tab 'Window 3f256aa5'
+add_title 'Offline'
+add_pr acme/platform 10
+run_tab_hook "$primary"
+expect_tab 'platform#10 Offline'
+pr_details feature/esc-3010-offline 'fix: offline'
+run_tab_hook "$primary"
+expect_tab 'ESC-3010 platform#10 Offline'
+
+new_tab 'Window 3f256aa5'
+add_title 'Cleanup'
+git -C "$primary" worktree add -q "$tmp/worktrees/esc-3011/hp" -b cleanup
+run_tab_hook "$tmp/worktrees/esc-3011/hp"
+expect_tab 'ESC-3011 repo Cleanup'
+
+new_tab 'Window 3f256aa5'
+add_title 'Second pane'
+run_tab_hook "$primary" block:second
+expect_tab 'Window 3f256aa5'
+
+settings_template="$root/home/.chezmoitemplates/claude-settings.json"
+if ! grep -q -- '--agent claude --feature-session-naming=false' "$settings_template"; then
+  echo "FAIL claude-settings.json: rex still tells Claude to rename the session"
+  failures=$((failures + 1))
+fi
+
 if ((failures)); then
   echo "$failures hook test(s) failed"
   exit 1

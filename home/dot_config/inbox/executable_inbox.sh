@@ -52,7 +52,7 @@ fetch_linear() {
 
 format='
 def pad($n): . + (" " * ($n - length));
-def paint: {"!": "1;33", REPLY: "1;31", FIX: "33", MERGE: "32", REVIEW: "36", WAITING: "2", DRAFT: "2"}[.];
+def paint: {"!": "1;33", REPLY: "1;31", FIX: "33", MERGE: "32", TEST: "35", REVIEW: "36", WAITING: "2", DRAFT: "2"}[.];
 ($warnings | split("\n") | map(select(. != "") | {state: "!", key: "", reasons: [], title: ., preview: .})) + .
 | (map(.key | length) | max // 0) as $key_width
 | (map(.reasons | join(", ") | length) | max // 0) as $reason_width

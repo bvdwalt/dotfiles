@@ -1,4 +1,4 @@
-def rank: {REPLY: 0, FIX: 1, MERGE: 2, REVIEW: 3, WAITING: 4, DRAFT: 5}[.];
+def rank: {REPLY: 0, FIX: 1, MERGE: 2, TEST: 3, REVIEW: 4, WAITING: 5, DRAFT: 6}[.];
 def epoch: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
 def oneline: gsub("\\s+"; " ") | .[0:300];
 def ci: .commits.nodes[0].commit.statusCheckRollup.state;
@@ -81,7 +81,7 @@ def pr_key: "\(.repository.nameWithOwner | split("/")[1])#\(.number)";
            + [ $pr | values | pr_key as $pr_key | pr_signals[]
                | if $several then .reason = "\($pr_key) \(.reason)" else . end ]) as $signals
         | row(.identifier; .title;
-              (if ($signals | length) > 0 then $signals else [{state: "WAITING", reason: .state.name, url}] end);
+              (if ($signals | length) > 0 then $signals else [{state: (if .state.name == "QA" then "TEST" else "WAITING" end), reason: .state.name, url}] end);
               $pr; .)
         | .reasons += (if $started then [] else ["ticket in \($t.state.name)"] end) ),
       ( $nominated[] | [ticket_signals] as $signals | select($signals | length > 0)

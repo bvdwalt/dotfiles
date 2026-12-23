@@ -86,9 +86,12 @@ case("a bot comment after a human comment";
 case("my reaction on the last comment";
   tickets([ticket("T-1"; comments([comment("bob"; "20") + {reactions: [{user: {id: "u-zed"}}, {user: {id: "u-me"}}]}]))]);
   ["WAITING T-1: In Progress"]),
-case("a started ticket without comments or a PR";
+case("a QA ticket without comments or a PR";
   tickets([ticket("T-1"; {state: {name: "QA"}})]);
-  ["WAITING T-1: QA"]),
+  ["TEST T-1: QA"]),
+case("rows sort a QA ticket between approved and review requested";
+  input([pr(1; {reviewDecision: "APPROVED"})]; [pr(2; {author: {login: "alice"}})]; [ticket("T-1"; {state: {name: "QA"}})]; []);
+  ["MERGE app#1: approved", "TEST T-1: QA", "REVIEW app#2: review requested by alice"]),
 case("a backlog ticket with an open PR";
   input([pr(1)]; []; [ticket("T-1"; attached(1) * {state: {name: "Backlog", type: "backlog"}})]; []);
   ["WAITING T-1: waiting on review, ticket in Backlog"]),

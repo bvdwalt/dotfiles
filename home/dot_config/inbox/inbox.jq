@@ -75,10 +75,14 @@ def pr_key: "\(.repository.nameWithOwner | split("/")[1])#\(.number)";
         | [$mine[] | select(.url as $u | any($t.attachments.nodes[]; .url == $u))] as $prs
         | ($t.state.type == "started") as $started
         | select($started or ($prs | length) > 0)
-        | ([ticket_signals] + [$prs[] | pr_signals[]]) as $signals
+        | (($prs | length) > 1) as $several
+        | ($prs[] // null) as $pr
+        | ([ticket_signals]
+           + [ $pr | values | pr_key as $pr_key | pr_signals[]
+               | if $several then .reason = "\($pr_key) \(.reason)" else . end ]) as $signals
         | row(.identifier; .title;
               (if ($signals | length) > 0 then $signals else [{state: "WAITING", reason: .state.name, url}] end);
-              $prs[0]; .)
+              $pr; .)
         | .reasons += (if $started then [] else ["ticket in \($t.state.name)"] end) ),
       ( $nominated[] | [ticket_signals] as $signals | select($signals | length > 0)
         | row(.identifier; .title; $signals; null; .) ),
@@ -87,4 +91,4 @@ def pr_key: "\(.repository.nameWithOwner | split("/")[1])#\(.number)";
       ( ($gh.review.nodes // [])[] | select(.author.__typename != "Bot")
         | row(pr_key; .title; [{state: "REVIEW", reason: "review requested by \(.author.login)", url}]; .; null) )
     ]
-  | sort_by([(.state | rank), .key])
+  | sort_by([(.state | rank), .key, .pr_number])

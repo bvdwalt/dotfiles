@@ -87,16 +87,18 @@ rows() {
 browse() {
   local opener=xdg-open
   command -v open >/dev/null && opener=open
+  local refresh_seconds=${INBOX_REFRESH_SECONDS:-30}
   local open_url='{2}' pr_url='{3}' ticket_url='{4}' pr_repo='{5}' pr_number='{6}' preview='{7}'
   rows yes | fzf --ansi --no-sort --layout=reverse --with-shell='bash -c' \
     --delimiter='\t' --with-nth=1 \
-    --header='enter open | ctrl-p PR | ctrl-l ticket | ctrl-t threads | ctrl-r refresh' \
+    --header="enter open | ctrl-p PR | ctrl-l ticket | ctrl-t threads | ctrl-r refresh | auto refresh ${refresh_seconds}s" \
     --preview="printf %s $preview | base64 -d" --preview-window='down,40%,wrap' \
     --bind="enter:execute-silent([ -n $open_url ] && $opener $open_url)" \
     --bind="ctrl-p:execute-silent([ -n $pr_url ] && $opener $pr_url)" \
     --bind="ctrl-l:execute-silent([ -n $ticket_url ] && $opener $ticket_url)" \
     --bind="ctrl-t:execute([ -n $pr_repo ] && $threads $pr_repo $pr_number)" \
-    --bind="ctrl-r:reload(bash $self --rows)"
+    --bind="ctrl-r:reload(bash $self --rows)" \
+    --bind="load:reload-sync(sleep $refresh_seconds; bash $self --rows)"
 }
 
 usage() {

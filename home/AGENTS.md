@@ -75,6 +75,7 @@ When I correct a mistake, add or update its row. If the rule was already here wi
 | New branches start from a freshly fetched remote ref | `~/.claude/hooks/fresh-base.sh` blocks the call |
 | Conventional Commits subjects | `~/.claude/hooks/check-conventional.sh` |
 | No GNU `timeout` | `~/.claude/hooks/no-gnu-timeout.sh` |
+| Run SQL with `olifant psql` and a `--note`, never `psql` | `olifant hook` blocks the call where olifant is installed |
 | Show drafts before posting or pushing | `ask` permissions on `git push`, `gh pr create/edit/comment/review` and `gh api` writes |
 | Push and PR commands run as their own Bash call | Nothing. It's a judgment call. |
 | hadrian-platform needs .NET SDK 10 | SessionStart hook in `~/src/work/.agents/.claude/settings.local.json` sets `DOTNET_ROOT` and `PATH` |

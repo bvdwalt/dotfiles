@@ -20,7 +20,7 @@ def ticket($id; $overrides):
     state: {name: "In Progress", type: "started"},
     attachments: {nodes: []}, comments: {nodes: []} } * $overrides;
 def ticket($id): ticket($id; {});
-def attached($n): {attachments: {nodes: [{url: "https://github.com/acme/app/pull/\($n)"}]}};
+def attached($numbers): {attachments: {nodes: [[$numbers] | flatten[] | {url: "https://github.com/acme/app/pull/\(.)"}]}};
 def comment($who; $day):
   { body: "text", url: "https://linear.app/acme/issue/T#c\($day)", createdAt: "2026-12-\($day)T09:00:00.000Z",
     user: {id: "u-\($who)", name: $who}, reactions: [] };
@@ -74,6 +74,12 @@ case("a ticket and its PR share a row";
   input([pr(1; {mergeable: "CONFLICTING"})]; [];
         [ticket("T-1"; attached(1) * comments([comment("bob"; "20"), comment("me"; "21")]))]; []);
   ["FIX T-1: conflicts"]),
+case("a ticket with two PRs gets a row for each";
+  input([pr(1; {isDraft: true}), pr(2; {reviewDecision: "APPROVED"})]; []; [ticket("T-1"; attached([1, 2]))]; []);
+  ["MERGE T-1: app#2 approved", "DRAFT T-1: app#1 draft"]),
+case("a ticket comment shows on each of its PR rows";
+  input([pr(2), pr(1; {isDraft: true})]; []; [ticket("T-1"; attached([1, 2]) * comments([comment("bob"; "20")]))]; []);
+  ["REPLY T-1: comment from bob, app#1 draft", "REPLY T-1: comment from bob, app#2 waiting on review"]),
 case("a bot comment after a human comment";
   tickets([ticket("T-1"; comments([comment("bob"; "20"), bot_comment("21")]))]);
   ["REPLY T-1: comment from bob"]),

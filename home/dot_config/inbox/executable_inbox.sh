@@ -32,7 +32,7 @@ query{
 }
 fragment ticket on Issue{
   identifier title url state{name type}
-  comments(last:10){nodes{body url createdAt user{id name} reactions{user{id}}}}
+  comments(first:10){nodes{body url createdAt user{id name} reactions{user{id}}}}
 }'
 
 fetch_github() {

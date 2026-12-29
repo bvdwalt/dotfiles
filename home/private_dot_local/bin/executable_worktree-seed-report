@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Show whether worktree seeding pays off: per worktree, whether it was seeded, whether it was built
+# since, and how many compiled projects that build reused; then the outcomes in the seed log.
+#
+# Usage: worktree-seed-report [REPO_DIR...]   (default: the current checkout)
+set -euo pipefail
+
+[[ $# -gt 0 ]] || set -- .
+LOG=${XDG_CACHE_HOME:-$HOME/.cache}/worktree-seed.log
+
+worktrees=$(for repo in "$@"; do
+  git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p'
+  git -C "$repo" config --get-all worktree-seed.source | while IFS= read -r s; do
+    git -C "$s" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p'
+  done
+done | sort -u)
+WORKTREES=$worktrees python3 -I - "$LOG" <<'PY'
+import collections, os, sys, time
+
+SKIP = {"node_modules", ".git", ".nx"}
+
+
+def scan(wt):
+    created = os.stat(wt).st_birthtime
+    hashes = seeded = built = reused = recompiled = has_obj = 0
+    for d, dirs, files in os.walk(wt):
+        dirs[:] = [x for x in dirs if x not in SKIP and x not in ("ref", "refint")]
+        if "/obj/" not in d + "/":
+            continue
+        for f in files:
+            has_obj = 1
+            st = os.stat(os.path.join(d, f))
+            if st.st_mtime > created + 120:
+                built = 1
+            if f.endswith(".CoreCompileInputs.cache"):
+                hashes += 1
+                seeded += st.st_birthtime < created
+            elif f.endswith(".dll") and "/obj/Debug/" in d + "/":
+                if st.st_mtime < created:
+                    reused += 1
+                else:
+                    recompiled += 1
+    return created, hashes, seeded, built, reused, recompiled, has_obj
+
+
+rows = []
+for wt in os.environ["WORKTREES"].split("\n"):
+    if wt and os.path.isdir(wt):
+        created, hashes, seeded, built, reused, recompiled, has_obj = scan(wt)
+        if has_obj:
+            rows.append((created, wt, hashes, seeded, built, reused, recompiled))
+
+home = os.path.expanduser("~")
+print(f"{'created':<17} {'seeded':>9}  {'built':<5} {'dlls reused':>12}  worktree")
+for created, wt, hashes, seeded, built, reused, recompiled in sorted(rows):
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(created))
+    seed = f"{seeded}/{hashes}" if seeded else "no"
+    dlls = f"{reused}/{reused + recompiled}" if built else "-"
+    print(f"{when:<17} {seed:>9}  {'yes' if built else 'no':<5} {dlls:>12}  {wt.replace(home, '~')}")
+
+log = sys.argv[1]
+if not os.path.exists(log):
+    print(f"\nno seed log yet ({log.replace(home, '~')})")
+    sys.exit()
+runs = [l.rstrip("\n").split("\t") for l in open(log) if l.count("\t") == 6]
+outcomes = collections.Counter(r[5] for r in runs)
+print(f"\nseed log: {len(runs)} runs; " + ", ".join(f"{n} {o}" for o, n in outcomes.most_common()))
+for r in runs[-10:]:
+    date, wt, src, differ, stale, outcome, secs = r
+    print(f"  {date}  {outcome:<13} {secs:>4}s  {differ} files, {stale}% stale  {wt.replace(home, '~')}")
+PY

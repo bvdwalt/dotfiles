@@ -34,6 +34,9 @@ runs with other -p: or -m options separately, and 'last time' leaves them out. F
 interrupted runs are kept, but never compared. The machine's load and power source change during
 the day, so trust an --a/--b comparison over two batches made at different times.
 
+dn checks the power source at the start and end of each run, and shows both if they differ. 'last
+time' and the queue's estimates use runs on the same power source when there are any.
+
 dn runs one command at a time on this machine. It also waits for dotnet commands started without
 it, but those do not wait for dn. 'dn run' and 'dn watch' skip the queue, because they can stay up
 for hours. If someone starts 'dotnet run' without dn, dn waits until the app starts. dn does not
@@ -128,8 +131,9 @@ def database():
         create table if not exists labels (repo text primary key, label text);
         """
     )
-    if "power" not in {column["name"] for column in db.execute("pragma table_info(runs)")}:
-        db.execute("alter table runs add column power text")
+    columns = {column["name"] for column in db.execute("pragma table_info(runs)")}
+    for missing in {"power", "power_end"} - columns:
+        db.execute(f"alter table runs add column {missing} text")
     return db
 
 
@@ -218,18 +222,31 @@ def wait_until_gone(pids, seconds):
         time.sleep(0.1)
 
 
-def estimate(command, key):
+def power_changed(run):
+    return bool(run["power_end"]) and run["power_end"] != run["power"]
+
+
+def power_text(run):
+    start = run["power"] or "-"
+    return f"{start} to {run['power_end']}" if power_changed(run) else start
+
+
+def on_power(runs, power):
+    return [r for r in runs if r["power"] == power and not power_changed(r)]
+
+
+def estimate(command, key, power):
     try:
         runs = database().execute("select * from runs where exit_code = 0 order by id desc limit 500").fetchall()
     except sqlite3.Error:
         runs = []
     options = build_options(shlex.join(command))
-    same = [r["seconds"] for r in runs if r["key"] == key and build_options(r["command"]) == options]
-    if same:
-        return Estimate(median(same[:5]), "earlier runs")
-    similar = [r["seconds"] for r in runs if command[0] == "dotnet" and shlex.split(r["command"])[:2] == command[:2]]
-    if similar:
-        return Estimate(median(similar[:5]), "similar runs")
+    same = [r for r in runs if r["key"] == key and build_options(r["command"]) == options]
+    similar = [r for r in runs if command[0] == "dotnet" and shlex.split(r["command"])[:2] == command[:2]]
+    for found, source in ((same, "earlier runs"), (similar, "similar runs")):
+        if found:
+            nearest = on_power(found, power) or found
+            return Estimate(median(r["seconds"] for r in nearest[:5]), source)
     return Estimate(UNKNOWN_SECONDS, "a guess")
 
 
@@ -429,7 +446,7 @@ def execute(command, label, before, switch=None):
         return 127
     root = checkout()
     key = comparison_key(command, before, root)
-    expected = estimate(command, key)
+    expected = estimate(command, key, power_source())
     now = time.time()
     ticket = Ticket(os.getpid(), "waiting", shlex.join(command), os.getcwd(), now, now, expected.seconds, expected.source)
 
@@ -449,7 +466,8 @@ def execute(command, label, before, switch=None):
         }
         cpu, start = cpu_seconds(), time.monotonic()
         result = run_child(with_performance_log(command, log), env)
-        run |= {"seconds": time.monotonic() - start, "cpu": cpu_seconds() - cpu, **result._asdict()}
+        run |= {"seconds": time.monotonic() - start, "cpu": cpu_seconds() - cpu, **result._asdict(),
+                "power_end": power_source()}
         try:
             save_and_report(run, label, *read_performance_log(log))
         except (sqlite3.Error, OSError) as error:
@@ -493,9 +511,13 @@ def save_and_report(run, label, targets, tasks):
         )
         earlier = [r for r in same_key if build_options(r["command"]) == build_options(run["command"])]
         if earlier:
-            last = earlier[0]
+            comparable = [] if power_changed(run) else on_power(earlier, run["power"])
+            shown = comparable or earlier
+            last = shown[0]
             line += f"; last time {duration(last['seconds'])} (run {last['id']}, compiled {compiled(last)})"
-            line += f", median of {len(earlier)} earlier: {duration(median(r['seconds'] for r in earlier))}"
+            line += f", median of {len(shown)} earlier: {duration(median(r['seconds'] for r in shown))}"
+            if not comparable:
+                line += " (different power source: not comparable)"
     say(line + (f" [{label}]" if label else ""))
 
 
@@ -525,7 +547,7 @@ def history(db, run_id=None):
     rows = [("ID", "STARTED", "TOOK", "TESTS", "COMPILED", "LOAD", "POWER", "RESULT", "TRIED", "COMMAND")]
     for r in runs:
         rows.append((str(r["id"]), r["started"][:16], duration(r["seconds"]), duration(r["test_seconds"]), compiled(r),
-                     f"{r['load']:.0f}", r["power"] or "-", result(r), (r["label"] or "-")[:40], r["command"]))
+                     f"{r['load']:.0f}", power_text(r), result(r), (r["label"] or "-")[:40], r["command"]))
     table(rows, right={0, 2, 3, 4, 5})
 
 
@@ -544,10 +566,11 @@ def impact(db, run_id=None, only=None):
         print(f"\n{key}")
         rows = [("  TRIED", "RUNS", "MEDIAN", "RANGE", "TESTS", "COMPILED", "LOAD", "POWER", "AGAINST FIRST")]
         first = first_power = None
+        first_runs = next(iter(labels.values()))
         for label, runs in labels.items():
             times = [r["seconds"] for r in runs]
             tests = [r["test_seconds"] for r in runs if r["test_seconds"] is not None]
-            power = {r["power"] or "-" for r in runs}
+            power = {power_text(r) for r in runs}
             middle = median(times)
             if first is None:
                 first, first_power, verdict = times, power, "-"
@@ -558,7 +581,7 @@ def impact(db, run_id=None, only=None):
                     verdict += "  (too few runs: need 3 of each)"
                 elif min(times) <= max(first) and min(first) <= max(times):
                     verdict += "  (ranges overlap: may be noise)"
-                if power != first_power:
+                if power != first_power or any(power_changed(r) for r in [*first_runs, *runs]):
                     verdict += "  (different power source: not comparable)"
             rows.append((f"  {label}", str(len(runs)), duration(middle), f"{duration(min(times))}-{duration(max(times))}",
                          duration(median(tests)) if tests else "-", " ".join(sorted({compiled(r) for r in runs})),
@@ -576,7 +599,7 @@ def details(run):
     return {
         **{n: str(run[n]) if run[n] not in (None, "") else "-" for n in names},
         "result": result(run), "took": duration(run["seconds"]), "tests": duration(run["test_seconds"]),
-        "waited": duration(run["waited"]), "load": f"{run['load']:.0f}", "power": run["power"] or "-", "compiled": compiled(run),
+        "waited": duration(run["waited"]), "load": f"{run['load']:.0f}", "power": power_text(run), "compiled": compiled(run),
     }
 
 

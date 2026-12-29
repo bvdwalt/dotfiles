@@ -265,6 +265,54 @@ class DnTest(unittest.TestCase):
         self.assertEqual(["mains", "battery"], [r["power"] for r in self.rows()])
         self.assertIn("different power source", self.dn("impact").stdout)
 
+    def draw_from(self, source):
+        (self.dir / "current/pmset").write_text(f"#!/bin/sh\necho \"Now drawing from '$(cat {self.dir}/source) Power'\"\n")
+        (self.dir / "current/pmset").chmod(0o755)
+        (self.dir / "source").write_text(source)
+
+    def test_power_change_during_a_run_is_saved_and_not_comparable(self):
+        script = self.repo / "work"
+        for label, content in (("a", ""), ("b", f"echo Battery > {self.dir}/source"), ("c", "")):
+            self.draw_from("AC")
+            script.write_text(content)
+            self.dn("--try", label, "--", "sh", "work")
+        self.assertEqual([("mains", "mains"), ("mains", "battery"), ("mains", "mains")],
+                         [(r["power"], r["power_end"]) for r in self.rows()])
+        self.assertIn("mains to battery", self.dn("history").stdout)
+        self.assertIn("mains to battery", self.dn("show", "2").stdout)
+        flagged = [line.split()[0] for line in self.dn("impact").stdout.splitlines() if "different power source" in line]
+        self.assertEqual(["b"], flagged)
+
+    def test_last_time_prefers_the_same_power_source(self):
+        self.draw_from("AC")
+        self.dn("build", "X")
+        self.draw_from("Battery")
+        first_on_battery = self.dn("build", "X").stderr
+        self.assertIn("(run 1,", first_on_battery)
+        self.assertIn("different power source", first_on_battery)
+        self.draw_from("AC")
+        on_mains = self.dn("build", "X").stderr
+        self.assertIn("(run 1,", on_mains)
+        self.assertIn("median of 1 earlier", on_mains)
+        self.assertNotIn("different power source", on_mains)
+
+    def test_estimate_prefers_the_same_power_source(self):
+        for source in ("AC", "Battery"):
+            self.draw_from(source)
+            self.dn("--", "sleep", "1.5")
+        with sqlite3.connect(self.dir / "state/runs.db") as db:
+            db.execute("update runs set seconds = case power when 'mains' then 100 else 500 end")
+        db.close()
+        for source, expected in (("AC", "~1m40s (earlier runs)"), ("Battery", "~8m20s (earlier runs)")):
+            self.draw_from(source)
+            run = self.start("--", "sleep", "1.5")
+            time.sleep(0.8)
+            self.assertIn(expected, self.dn("queue").stdout)
+            run.wait(timeout=10)
+            with sqlite3.connect(self.dir / "state/runs.db") as db:
+                db.execute("delete from runs where id = 3")
+            db.close()
+
     def test_database_from_before_power_was_saved(self):
         self.dn("build")
         db = sqlite3.connect(self.dir / "state/runs.db")

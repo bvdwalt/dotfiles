@@ -59,6 +59,12 @@ Before implementing or searching the codebase, confirm what I'm asking for. It's
 - olifant compares runs with different values as the same query. Check the earlier run's note before you trust a comparison.
 - Sessions are read-only. Ask me before you add `--write`.
 
+# .NET
+
+- Run every dotnet command through `dn`, never `dotnet`: `dn build X`, `dn test X --filter Y`. For a command that calls dotnet, use `dn -- just add-migration-backend Name`. It runs one dotnet command at a time across all sessions and records each timing.
+- A command may wait its turn. Run it in the background or with a 10 minute tool timeout.
+- To judge a speed-up, alternate the variants with `dn --a "old=CMD" --b "new=CMD" build X`. `dn impact` shows what was tried and its effect, `dn history` lists the runs. See `dn --help`.
+
 # Environment
 
 - `brw` is my own Homebrew-compatible client, not a typo for `brew`.
@@ -87,5 +93,6 @@ When I correct a mistake, add or update its row. If the rule was already here wi
 | Show drafts before posting or pushing | `ask` permissions on `git push`, `gh pr create/edit/comment/review` and `gh api` writes |
 | Push and PR commands run as their own Bash call | Nothing. It's a judgment call. |
 | hadrian-platform needs .NET SDK 10 | SessionStart hook in `~/src/work/.agents/.claude/settings.local.json` sets `DOTNET_ROOT` and `PATH` |
+| Run dotnet through `dn` | Nothing. `dn` waits for a plain `dotnet` command, but not the other way around. |
 | Failing test first, including in subagent briefs | Nothing. It's a judgment call. |
 | Run `pstack:comment-sicko` on the diff before a PR | Nothing. It's a judgment call. |

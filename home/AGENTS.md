@@ -61,9 +61,9 @@ Before implementing or searching the codebase, confirm what I'm asking for. It's
 
 # .NET
 
-- Run every dotnet command through `dn`, never `dotnet`: `dn build X`, `dn test X --filter Y`. For a command that calls dotnet, use `dn -- just add-migration-backend Name`. It runs one dotnet command at a time across all sessions and records each timing.
+- Run every dotnet command through `baton`: `baton dotnet build X`, `baton dotnet test X --filter Y`. Do the same for a recipe or script that calls dotnet, such as `baton just RECIPE`. baton runs one dotnet command at a time across all sessions and saves each timing. `dn build X` is short for `baton dotnet build X`.
 - A command may wait its turn. Run it in the background or with a 10 minute tool timeout.
-- To judge a speed-up, alternate the variants with `dn --a "old=CMD" --b "new=CMD" build X`. `dn impact` shows what was tried and its effect, `dn history` lists the runs. See `dn --help`.
+- To judge a speed-up, alternate the variants with `baton --a "old=CMD" --b "new=CMD" dotnet build X`. `baton impact` compares the median time of each label. `baton history` lists the runs. `baton --help` explains the rest.
 
 # Environment
 
@@ -93,6 +93,6 @@ When I correct a mistake, add or update its row. If the rule was already here wi
 | Show drafts before posting or pushing | `ask` permissions on `git push`, `gh pr create/edit/comment/review` and `gh api` writes |
 | Push and PR commands run as their own Bash call | Nothing. It's a judgment call. |
 | hadrian-platform needs .NET SDK 10 | SessionStart hook in `~/src/work/.agents/.claude/settings.local.json` sets `DOTNET_ROOT` and `PATH` |
-| Run dotnet through `dn` | Nothing. `dn` waits for a plain `dotnet` command, but not the other way around. |
+| Run dotnet through `baton` | `baton hook` blocks dotnet commands that build or test, where baton is installed. It does not see dotnet inside a `just` recipe or script. |
 | Failing test first, including in subagent briefs | Nothing. It's a judgment call. |
 | Run `pstack:comment-sicko` on the diff before a PR | Nothing. It's a judgment call. |

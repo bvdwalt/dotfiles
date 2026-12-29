@@ -133,6 +133,11 @@
             "type": "command",
             "command": "/bin/sh -c 'command -v olifant >/dev/null 2>&1 || exit 0; exec olifant hook'",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "/bin/sh -c 'command -v baton >/dev/null 2>&1 || exit 0; exec baton hook'",
+            "timeout": 5
           }
         ]
       }

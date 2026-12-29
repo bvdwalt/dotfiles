@@ -1,0 +1,13 @@
+<Project>
+  <!-- Imported only by worktree-seed's MSBuild run. Writes obj/*.CoreCompileInputs.cache for
+       the new path with Build's steps up to Compile, skipping copying, coverage, static web assets
+       and SourceLink. ANTLR adds its files in BuildDependsOn, before the hash, so run it first. -->
+  <Target Name="WorktreeSeed" DependsOnTargets="_WorktreeSeedAntlr;PrepareForBuild;ResolveReferences;PrepareResources;ResolveKeySource;Compile" />
+  <Target Name="_WorktreeSeedAntlr">
+    <CallTarget Targets="Antlr4Compile;Antlr4CompileAddFilesGenerated" Condition="'$(Antlr4CompileDependsOn)' != ''" />
+  </Target>
+  <!-- The hash's inputs, so later seeds from this checkout can recompute it without MSBuild. -->
+  <Target Name="_WorktreeSeedRecordHashInputs" AfterTargets="_GenerateCompileDependencyCache">
+    <WriteLinesToFile File="$(IntermediateOutputPath)$(MSBuildProjectFile).CoreCompileInputs.items.txt" Lines="@(CoreCompileCache)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+</Project>

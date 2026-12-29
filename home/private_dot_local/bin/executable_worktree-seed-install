@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Install (or with --uninstall, remove) a post-checkout hook that runs worktree-seed whenever
+# `git worktree add` creates a worktree, in each repository given.
+#
+# Usage: worktree-seed-install [--uninstall] REPO_DIR...
+#   Clones installed together seed from each other's worktrees.
+set -euo pipefail
+
+SEEDER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/worktree-seed"
+MARKER="# managed by worktree-seed-install"
+ours() { grep -qF "$MARKER" "$1"; }
+
+uninstall=0
+if [[ ${1:-} == --uninstall ]]; then uninstall=1; shift; fi
+[[ $# -gt 0 ]] || { echo "usage: worktree-seed-install [--uninstall] REPO_DIR..." >&2; exit 2; }
+
+if [[ $uninstall == 0 && $(uname -s) != Darwin ]]; then
+  echo "[SKIP] worktree seeding needs macOS (APFS clonefile)"
+  exit 0
+fi
+
+status=0
+for repo in "$@"; do
+  if ! top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null); then
+    echo "[SKIP] $repo: not a git checkout"
+    continue
+  fi
+  hooks=$(git -C "$top" rev-parse --path-format=absolute --git-path hooks)
+  hook=$hooks/post-checkout
+
+  if [[ $uninstall == 1 ]]; then
+    git -C "$top" config --unset-all worktree-seed.source 2>/dev/null || true
+    if [[ -f $hook ]] && ours "$hook"; then
+      rm -f "$hook"
+      echo "[OK] $top: removed"
+    else
+      echo "[OK] $top: no worktree-seed hook installed"
+    fi
+    continue
+  fi
+
+  hooks_path=$(git -C "$top" config --get core.hooksPath || true)
+  default_hooks=$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)/hooks
+  if [[ -n $hooks_path && $(cd "$top" && cd "$hooks_path" 2>/dev/null && pwd -P) != "$(cd "$default_hooks" 2>/dev/null && pwd -P)" ]]; then
+    echo "[SKIP] $top: hooks come from core.hooksPath; add a post-checkout there that runs $SEEDER on \`git worktree add\`"
+    status=1
+    continue
+  fi
+  if [[ -e $hook ]] && ! ours "$hook"; then
+    echo "[SKIP] $top: has its own post-checkout hook; call $SEEDER from it on \`git worktree add\`"
+    status=1
+    continue
+  fi
+
+  mkdir -p "$hooks"
+  cat > "$hook" <<EOF
+#!/usr/bin/env bash
+$MARKER
+# On \`git worktree add\` (previous HEAD all zeros), copy build output from the closest checkout.
+[[ \$1 == 0000000000000000000000000000000000000000 && \${SEED_WORKTREE:-1} != 0 ]] || exit 0
+[[ -x "$SEEDER" ]] || exit 0
+"$SEEDER" "\$(pwd -P)" || true
+EOF
+  chmod +x "$hook"
+  # A repo-managed checkout reports its .repo/projects git dir as the main worktree, so record
+  # where the checkout really is.
+  for other in "$@"; do
+    other=$(git -C "$other" rev-parse --show-toplevel 2>/dev/null) || continue
+    git -C "$top" config --get-all worktree-seed.source 2>/dev/null | grep -qxF "$other" ||
+      git -C "$top" config --add worktree-seed.source "$other"
+  done
+  echo "[OK] $top: installed"
+done
+exit $status

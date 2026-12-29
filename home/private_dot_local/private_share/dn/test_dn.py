@@ -1,4 +1,5 @@
 """Behaviour tests for dn. They use a fake dotnet, so no real build runs."""
+import fcntl
 import os
 import signal
 import sqlite3
@@ -8,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-DN = str(Path.home() / ".local/bin/dn")
+DN = os.environ.get("DN", str(Path.home() / ".local/bin/dn"))
 FAKE = """#!/bin/sh
 for a in "$@"; do case "$a" in -flp9:LogFile=*) f=${a#-flp9:LogFile=}; f=${f%%;*};; esac; done
 echo "fake $SDK $*"
@@ -40,7 +41,8 @@ class DnTest(unittest.TestCase):
         (root / "dotnet").chmod(0o755)
 
     def dn(self, *args, **env):
-        return subprocess.run([DN, *args], cwd=self.repo, env={**self.env, **env}, capture_output=True, text=True)
+        return subprocess.run([DN, *args], cwd=self.repo, env={**self.env, **env}, capture_output=True, text=True,
+                              timeout=20)
 
     def rows(self):
         db = sqlite3.connect(self.dir / "state/runs.db")
@@ -87,13 +89,128 @@ class DnTest(unittest.TestCase):
                                            capture_output=True).returncode)
 
     def test_waits_for_dotnet_started_without_dn(self):
-        self.processes.write_text("  123 dotnet build other\n")
-        p = subprocess.Popen([DN, "build"], cwd=self.repo, env=self.env, stderr=subprocess.PIPE, text=True)
-        time.sleep(1)
-        self.assertIsNone(p.poll())
-        self.processes.write_text("  123 dotnet run app\n")
-        self.assertIn("waiting for dotnet started without dn", p.communicate(timeout=10)[1])
-        self.assertEqual(0, p.returncode)
+        building = (
+            "123 1 dotnet build other",
+            "123 1 dotnet vstest a.dll",
+            "123 1 /sdk/dotnet exec /sdk/10/MSBuild.dll a.csproj",
+            "123 1 /sdk/dotnet /sdk/10/MSBuild.dll a.csproj",
+            "123 1 dotnet run --project app",
+            "123 1 dotnet run --project app\n124 123 /bin/sh -c generate-client /src/obj/Debug/client.cs",
+        )
+        waiting = []
+        for index, processes in enumerate(building):
+            listing = self.dir / f"processes-{index}"
+            listing.write_text(processes + "\n")
+            stub = self.dir / f"stub-{index}"
+            stub.mkdir()
+            (stub / "ps").write_text(f"#!/bin/sh\ncat {listing}\n")
+            (stub / "ps").chmod(0o755)
+            env = {**self.env, "PATH": f"{stub}:{self.env['PATH']}", "DN_HOME": str(self.dir / f"state-{index}")}
+            p = subprocess.Popen([DN, "build"], cwd=self.repo, env=env, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.PIPE, text=True)
+            waiting.append((processes, listing, p))
+        time.sleep(1.5)
+        states = [(processes, p.poll()) for processes, _, p in waiting]
+        for _, listing, _ in waiting:
+            listing.write_text("")
+        errors = [p.communicate(timeout=10)[1] for _, _, p in waiting]
+        for (processes, state), error in zip(states, errors):
+            with self.subTest(processes):
+                self.assertIsNone(state)
+                self.assertIn("waiting for dotnet started without dn", error)
+
+    def test_does_not_wait_for_long_lived_processes(self):
+        for processes in (
+            "123 1 dotnet run --project app\n124 123 /src/app/bin/Debug/net10.0/app",
+            "123 1 dotnet run --project app\n124 123 /sdk/dotnet /src/app/bin/Release/net10.0/app.dll",
+            "123 1 dotnet run app.cs\n124 123 /Users/me/Library/Application Support/dotnet/runfile/app-71/bin/debug/app",
+            "123 1 dotnet run --project app\n124 123 /src/artifacts/bin/app/debug_net10.0/app",
+            "123 1 dotnet watch --project app",
+            "123 1 /sdk/dotnet exec /sdk/10/MSBuild.dll /nodemode:1 /nodeReuse:true",
+            "123 1 /sdk/dotnet exec /sdk/10/Roslyn/bincore/VBCSCompiler.dll -pipename:x",
+        ):
+            with self.subTest(processes):
+                self.processes.write_text(processes + "\n")
+                self.assertNotIn("waiting", self.dn("build").stderr)
+
+    def test_kill_reaches_every_process_except_build_servers(self):
+        (self.dir / "current/ps").write_text("#!/bin/sh\n/bin/ps \"$@\" | grep -v 'dotnet [a-z]'\n")
+        server = self.dir / "VBCSCompiler"
+        server.write_text("#!/bin/sh\necho $$ > server; exec 3>&-; while :; do sleep 0.2; done\n")
+        server.chmod(0o755)
+        script = f"{server} & sh -c 'echo $$ > deep; sleep 30; true'; true"
+        p = subprocess.Popen([DN, "--", "sh", "-c", script], cwd=self.repo, env=self.env)
+        time.sleep(1.5)
+        p.terminate()
+        self.assertEqual(143, p.wait(timeout=15))
+        pids = {name: int((self.repo / name).read_text()) for name in ("deep", "server")}
+        alive = {name: self.alive(pid) for name, pid in pids.items()}
+        for name, pid in pids.items():
+            if alive[name]:
+                os.kill(pid, signal.SIGKILL)
+        self.assertEqual({"deep": False, "server": True}, alive)
+
+    @staticmethod
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    def start(self, *args):
+        return subprocess.Popen([DN, *args], cwd=self.repo, env=self.env, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+
+    def order_after(self, *processes):
+        for p in processes:
+            p.wait(timeout=20)
+        return [r["command"] for r in self.rows()][2:]
+
+    def test_shorter_run_goes_first(self):
+        self.dn("--", "sleep", "2"), self.dn("--", "sleep", "0.1")
+        holder = self.start("--", "sleep", "1.5")
+        time.sleep(0.5)
+        long = self.start("--", "sleep", "2")
+        time.sleep(0.4)
+        short = self.start("--", "sleep", "0.1")
+        self.assertEqual(["sleep 1.5", "sleep 0.1", "sleep 2"], self.order_after(holder, long, short))
+
+    def test_long_run_is_not_overtaken_forever(self):
+        self.dn("--", "sleep", "1"), self.dn("--", "sleep", "0.1")
+        holder = self.start("--", "sleep", "3")
+        time.sleep(0.5)
+        long = self.start("--", "sleep", "1")
+        time.sleep(1.7)
+        short = self.start("--", "sleep", "0.1")
+        self.assertEqual(["sleep 3", "sleep 1", "sleep 0.1"], self.order_after(holder, long, short))
+
+    def test_queue_lists_running_and_waiting_in_order(self):
+        self.assertIn("empty", self.dn("queue").stdout)
+        self.dn("--", "sleep", "2"), self.dn("--", "sleep", "0.1")
+        holder = self.start("--", "sleep", "3")
+        time.sleep(0.5)
+        waiting = [self.start("--", "sleep", "2"), self.start("--", "sleep", "0.1"), self.start("--", "sleep", "0.2")]
+        time.sleep(0.8)
+        lines = self.dn("queue").stdout.splitlines()[1:]
+        self.assertEqual(["sleep 3", "sleep 0.1", "sleep 2", "sleep 0.2"],
+                         [next(c for c in ("sleep 3", "sleep 0.1", "sleep 2", "sleep 0.2") if f"  {c}  " in l) for l in lines])
+        self.assertEqual(["running"] + ["waiting"] * 3, [line.split()[1] for line in lines])
+        waiting[1].kill()
+        waiting[1].wait()
+        self.assertNotIn("sleep 0.1", self.dn("queue").stdout)
+        self.assertEqual(["sleep 3", "sleep 2", "sleep 0.2"], self.order_after(holder, waiting[0], waiting[2]))
+        self.assertIn("empty", self.dn("queue").stdout)
+
+    def test_queue_shows_a_run_of_an_older_dn(self):
+        self.dn("--", "true")
+        with open(self.dir / "state/lock", "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock.truncate(0)
+            lock.write("pid 7: dotnet build old (in /x)")
+            lock.flush()
+            self.assertIn("dotnet build old", self.dn("queue").stdout)
+        self.assertIn("empty", self.dn("queue").stdout)
 
     def test_nested_call_does_not_deadlock(self):
         r = subprocess.run([DN, "--", "sh", "-c", f"{DN} build inner"], cwd=self.repo, env=self.env,
@@ -115,9 +232,22 @@ class DnTest(unittest.TestCase):
         self.dn("try", "--off")
         out = self.dn("impact").stdout
         self.assertEqual(1, len({r["key"] for r in self.rows()}))
-        self.assertRegex(out, r"faster nodes\s+3 .* -\d+%\n")
+        self.assertRegex(out, r"faster nodes -p:A=1\s+3 .* -\d+%\n")
         self.dn("build", "X")
         self.assertIsNone(self.rows()[-1]["label"])
+
+    def test_runs_with_other_build_options_are_not_mixed(self):
+        self.dn("build", "X")
+        release = self.dn("build", "X", "-p:Configuration=Release")
+        self.assertNotIn("last time", release.stderr)
+        again = self.dn("build", "X", "-v", "q", "-p:Configuration=Release")
+        self.assertIn("last time", again.stderr)
+        self.assertIn("(run 2", again.stderr)
+        self.dn("--try", "x", "build", "X", "-p:Configuration=Release")
+        out = self.dn("impact").stdout
+        self.assertRegex(out, r"\(no label\) +1 ")
+        self.assertRegex(out, r"\(no label\) -p:Configuration=Release +2 ")
+        self.assertRegex(out, r"x -p:Configuration=Release +1 ")
 
     def test_a_b_alternates_and_reports(self):
         r = self.dn("--a", "one=echo 1 > v", "--b", "two=", "--times", "2", "build", "X")

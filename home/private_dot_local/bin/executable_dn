@@ -23,16 +23,25 @@ Compare
   dn diff ID ID    two runs side by side
   dn drop ID       delete a run, for example one that something else slowed down
 
-Runs count as the same command when only -p:, -bl, -v, -clp or -m options differ. Failed and
+Queue
+  dn queue         what is running and waiting, in the order it will run
+The shortest run goes first. dn estimates the time from earlier runs of the same command, then from
+similar commands, and otherwise assumes 5 minutes. A run with an estimate of 20 minutes cannot be
+overtaken by a command that joins the queue more than 20 minutes after it.
+
+Runs count as the same command when only -p:, -bl, -v, -clp or -m options differ. 'impact' lists
+runs with other -p: or -m options separately, and 'last time' leaves them out. Failed and
 interrupted runs are kept, but never compared. The machine's load and power source change during
 the day, so trust an --a/--b comparison over two batches made at different times.
 
-One run is active at a time on this machine; others wait. dn also waits for dotnet commands
-started without it, but those do not wait for dn. 'run' and 'watch' go straight to dotnet,
-because they can stay up for hours. dn uses the SDK version that global.json asks for.
+dn runs one command at a time on this machine. It also waits for dotnet commands started without
+it, but those do not wait for dn. 'dn run' and 'dn watch' skip the queue, because they can stay up
+for hours. If someone starts 'dotnet run' without dn, dn waits until the app starts. dn does not
+notice the builds of 'dotnet watch'. dn uses the SDK version that global.json asks for.
 Data is in ~/.local/state/dn (override with DN_HOME).
 """
 import fcntl
+import json
 import os
 import re
 import resource
@@ -44,17 +53,24 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from statistics import median
 from typing import NamedTuple
 
 HOME = Path(os.environ.get("DN_HOME", Path.home() / ".local/state/dn"))
+QUEUE = HOME / "queue"
+UNKNOWN_SECONDS = 300
 MSBUILD_VERBS = {"build", "test", "restore", "publish", "pack", "clean", "msbuild"}
 UNWRAPPED = re.compile(
-    r"^(\S*/)?dotnet (build|test|restore|publish|pack|clean|msbuild|format|ef)\b"
+    r"^(\S*/)?dotnet (build|test|vstest|restore|publish|pack|clean|msbuild|format|ef)\b"
+    r"|^(\S*/)?dotnet (exec )?(.*/)?MSBuild\.dll\b"
     r"|^(\S*/)?(dotnet-ef|testhost)\b"
 )
+DOTNET_RUN = re.compile(r"^(\S*/)?dotnet run\b")
+BUILT_APP = re.compile(r"/bin/([^/ ]+/)?(debug|release)[_/]", re.IGNORECASE)
+BUILD_SERVER = re.compile(r"nodemode|VBCSCompiler", re.IGNORECASE)
 TUNING_OPTION = re.compile(r"^(--?|/)(p|property|bl|binaryLogger|v|verbosity|clp|consoleLoggerParameters|m|maxCpuCount)([:=].*)?$")
 
 
@@ -66,6 +82,32 @@ class Timing(NamedTuple):
 class ChildResult(NamedTuple):
     exit_code: int
     interrupted: bool
+
+
+class Estimate(NamedTuple):
+    seconds: float
+    source: str
+
+
+class Ticket(NamedTuple):
+    pid: int
+    state: str
+    command: str
+    folder: str
+    joined: float
+    since: float
+    expected: float
+    source: str
+
+    @property
+    def turn(self):
+        return self.joined + self.expected, self.pid
+
+
+class Process(NamedTuple):
+    pid: int
+    parent: int
+    args: str
 
 
 def say(text):
@@ -138,26 +180,133 @@ def sdk_environment():
     return env
 
 
+def processes_without_build_servers():
+    listing = subprocess.run(["ps", "-Ao", "pid=,ppid=,args="], capture_output=True, text=True, errors="replace").stdout
+    rows = [line.split(None, 2) for line in listing.splitlines()]
+    return [Process(int(r[0]), int(r[1]), r[2]) for r in rows if len(r) == 3 and not BUILD_SERVER.search(r[2])]
+
+
 def unwrapped_dotnet():
-    lines = subprocess.run(["ps", "-Ao", "pid=,args="], capture_output=True, text=True).stdout.splitlines()
-    for line in lines:
-        pid, _, args = line.strip().partition(" ")
-        if UNWRAPPED.search(args) and "nodemode" not in args.lower():
-            return f"pid {pid}: {args[:100]}"
+    processes = processes_without_build_servers()
+    # 'dotnet run' builds first and then starts the app as its child, which can stay up for hours.
+    with_app_started = {p.parent for p in processes if BUILT_APP.search(p.args)}
+    for p in processes:
+        if UNWRAPPED.search(p.args) or (DOTNET_RUN.search(p.args) and p.pid not in with_app_started):
+            return f"pid {p.pid}: {p.args[:100]}"
     return None
 
 
-def wait_for_turn(lock, command):
-    start = time.monotonic()
+def process_tree(root):
+    processes = processes_without_build_servers()
+    tree = [root]
+    for pid in tree:
+        tree += [p.pid for p in processes if p.parent == pid]
+    return tree
+
+
+def send(pid, number):
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.kill(pid, number)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def wait_until_gone(pids, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and any(send(pid, 0) for pid in pids):
+        time.sleep(0.1)
+
+
+def estimate(command, key):
+    try:
+        runs = database().execute("select * from runs where exit_code = 0 order by id desc limit 500").fetchall()
+    except sqlite3.Error:
+        runs = []
+    options = build_options(shlex.join(command))
+    same = [r["seconds"] for r in runs if r["key"] == key and build_options(r["command"]) == options]
+    if same:
+        return Estimate(median(same[:5]), "earlier runs")
+    similar = [r["seconds"] for r in runs if command[0] == "dotnet" and shlex.split(r["command"])[:2] == command[:2]]
+    if similar:
+        return Estimate(median(similar[:5]), "similar runs")
+    return Estimate(UNKNOWN_SECONDS, "a guess")
+
+
+def try_lock(file, mode=fcntl.LOCK_EX):
+    try:
+        fcntl.flock(file, mode | fcntl.LOCK_NB)
+        return True
     except BlockingIOError:
-        lock.seek(0)
-        say(f"waiting for {lock.read().strip() or 'another run'}")
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        return False
+
+
+def owner_is_alive(file):
+    return not try_lock(file, fcntl.LOCK_SH)
+
+
+def publish_locked(path, text):
+    unpublished = path.with_suffix(".new")
+    file = open(unpublished, "w")
+    fcntl.flock(file, fcntl.LOCK_EX)
+    file.write(text)
+    file.flush()
+    unpublished.rename(path)
+    return file
+
+
+@contextmanager
+def queue_place(ticket):
+    QUEUE.mkdir(parents=True, exist_ok=True)
+    path = QUEUE / f"{ticket.pid}-{time.time_ns()}.json"
+    with publish_locked(path, json.dumps(ticket._asdict())) as file:
+
+        def update(state):
+            file.seek(0)
+            file.truncate()
+            json.dump(ticket._replace(state=state, since=time.time())._asdict(), file)
+            file.flush()
+
+        try:
+            yield update
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def tickets():
+    found = []
+    for path in QUEUE.glob("*.json"):
+        try:
+            with open(path) as file:
+                if owner_is_alive(file):
+                    found.append(Ticket(**json.load(file)))
+                else:
+                    path.unlink(missing_ok=True)
+        except (FileNotFoundError, json.JSONDecodeError):
+            continue
+    return sorted(found, key=lambda t: (t.state == "waiting", t.turn))
+
+
+def lock_text(lock):
+    lock.seek(0)
+    return lock.read().strip()
+
+
+def wait_for_turn(lock, ticket, update):
+    start = time.monotonic()
+    announced = False
+    while True:
+        in_front = [t for t in tickets() if t.state == "waiting" and t.turn < ticket.turn]
+        if not in_front and try_lock(lock):
+            break
+        if not announced:
+            say(f"waiting for {lock_text(lock) or 'another run'}; {len(in_front)} more in front, see 'dn queue'")
+            announced = True
+        time.sleep(0.5)
+    update("next")
     lock.seek(0)
     lock.truncate()
-    lock.write(f"pid {os.getpid()}: {shlex.join(command)} (in {os.getcwd()})")
+    lock.write(f"pid {ticket.pid}: {ticket.command} (in {ticket.folder})")
     lock.flush()
 
     announced = False
@@ -166,22 +315,40 @@ def wait_for_turn(lock, command):
             say(f"waiting for dotnet started without dn, {other}")
             announced = True
         time.sleep(2)
+    update("running")
     return time.monotonic() - start
 
 
-def comparison_key(command, before, root):
-    kept, skip = [], False
+def split_tuning_options(command):
+    work, tuning, takes_value = [], [], False
     for index, arg in enumerate(command):
-        if skip:
-            skip = False
+        if takes_value:
+            takes_value = False
+            tuning[-1].append(arg)
         elif command[0] == "dotnet" and "--" not in command[:index] and (option := TUNING_OPTION.match(arg)):
             # '-v minimal' and '--property X=1' have their value in the next argument.
-            skip = option[3] is None and option[2] in ("v", "verbosity", "property")
+            takes_value = option[3] is None and option[2] in ("v", "verbosity", "property")
+            tuning.append([arg])
         else:
-            kept.append(arg)
-    text = shlex.join(kept) + (f"  (before: {before})" if before else "")
+            work.append(arg)
+    return work, tuning
+
+
+def comparison_key(command, before, root):
+    work, _ = split_tuning_options(command)
+    text = shlex.join(work) + (f"  (before: {before})" if before else "")
     where = os.path.relpath(os.getcwd(), os.path.realpath(root))
     return ("" if where == "." else f"{where}$ ") + text.replace(root + "/", "")
+
+
+def build_options(command_text):
+    _, tuning = split_tuning_options(shlex.split(command_text))
+    return shlex.join(arg for option in tuning for arg in option
+                      if TUNING_OPTION.match(option[0])[2] in ("p", "property", "m", "maxCpuCount"))
+
+
+def variant(run):
+    return f"{run['label'] or '(no label)'} {build_options(run['command'])}".rstrip()
 
 
 def with_performance_log(command, log):
@@ -207,21 +374,28 @@ def read_performance_log(log):
 
 
 def run_child(command, env):
-    received = []
+    received, signalled = [], []
     child = None
+
+    def pass_on(number):
+        tree = process_tree(child.pid)
+        signalled.extend(tree)
+        for pid in tree:
+            send(pid, number)
 
     def on_signal(number, _):
         received.append(number)
         # Ctrl-C in a terminal reaches the child by itself; a kill of dn has to be passed on.
         if child and number != signal.SIGINT:
-            child.send_signal(number)
+            pass_on(number)
 
     previous = {n: signal.signal(n, on_signal) for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
         child = subprocess.Popen(command, env=env)
         if received and received[0] != signal.SIGINT:
-            child.send_signal(received[0])
+            pass_on(received[0])
         code = child.wait()
+        wait_until_gone(signalled, seconds=10)
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
@@ -254,16 +428,21 @@ def execute(command, label, before, switch=None):
         say(f"command not found: {command[0]}")
         return 127
     root = checkout()
+    key = comparison_key(command, before, root)
+    expected = estimate(command, key)
+    now = time.time()
+    ticket = Ticket(os.getpid(), "waiting", shlex.join(command), os.getcwd(), now, now, expected.seconds, expected.source)
 
-    with open(HOME / "lock", "a+") as lock, tempfile.TemporaryDirectory(prefix="dn-") as tmp:
-        waited = wait_for_turn(lock, command)
+    with (open(HOME / "lock", "a+") as lock, tempfile.TemporaryDirectory(prefix="dn-") as tmp,
+          queue_place(ticket) as update):
+        waited = wait_for_turn(lock, ticket, update)
         for setup in filter(None, (switch, before)):
             if code := subprocess.run(setup, shell=True, env=env).returncode:
                 say(f"'{setup}' failed with exit code {code}")
                 return code
         log = Path(tmp) / "performance.log"
         run = {
-            "started": datetime.now().isoformat(" ", "seconds"), "key": comparison_key(command, before, root),
+            "started": datetime.now().isoformat(" ", "seconds"), "key": key,
             "command": shlex.join(command), "repo": root, "branch": git("branch", "--show-current"),
             "sha": git("rev-parse", "--short", "HEAD"), "dirty": len(git("status", "--porcelain").splitlines()),
             "waited": waited, "load": os.getloadavg()[0], "power": power_source(),
@@ -309,9 +488,10 @@ def save_and_report(run, label, targets, tasks):
     elif run["exit_code"]:
         line += f", exit code {run['exit_code']}"
     else:
-        earlier = db.execute(
+        same_key = db.execute(
             "select * from runs where key = ? and exit_code = 0 and id < ? order by id desc", (run["key"], run_id)
-        ).fetchall()
+        )
+        earlier = [r for r in same_key if build_options(r["command"]) == build_options(run["command"])]
         if earlier:
             last = earlier[0]
             line += f"; last time {duration(last['seconds'])} (run {last['id']}, compiled {compiled(last)})"
@@ -355,7 +535,7 @@ def impact(db, run_id=None, only=None):
     for run in db.execute(f"select * from runs where exit_code = 0 {where} order by id", values):
         if only and run["label"] not in only:
             continue
-        commands.setdefault(run["key"], {}).setdefault(run["label"] or "(no label)", []).append(run)
+        commands.setdefault(run["key"], {}).setdefault(variant(run), []).append(run)
     shown = {k: v for k, v in commands.items() if run_id or len(v) > 1}
     if not shown:
         print("Nothing to compare yet. Label runs with --try LABEL or 'dn try LABEL'; "
@@ -438,7 +618,26 @@ def drop(db, run_id):
     print(f"deleted run {run_id}")
 
 
-REPORTS = {"history": history, "impact": impact, "show": show, "diff": diff, "try": set_label, "drop": drop}
+def queue(_):
+    rows = [("PID", "STATE", "FOR", "EXPECTED", "STARTS IN", "COMMAND", "FOLDER")]
+    now, starts_in = time.time(), 0
+    found = tickets()
+    with open(HOME / "lock", "a+") as lock:
+        held_by_older_dn = owner_is_alive(lock) and all(t.state == "waiting" for t in found)
+        if held_by_older_dn:
+            rows.append(("-", "running", "-", "-", "-", lock_text(lock), "-"))
+    for t in found:
+        starts = "-" if t.state == "running" else f"~{duration(starts_in)}"
+        rows.append((str(t.pid), t.state, duration(now - t.since), f"~{duration(t.expected)} ({t.source})", starts,
+                     t.command[:90], t.folder))
+        starts_in += max(0, t.expected - (now - t.since)) if t.state == "running" else t.expected
+    if len(rows) == 1:
+        print("the queue is empty")
+    else:
+        table(rows, right={0, 2, 4})
+
+
+REPORTS = {"queue": queue, "history": history, "impact": impact, "show": show, "diff": diff, "try": set_label, "drop": drop}
 
 
 def needs_no_lock(command):

@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""dn: run dotnet commands one at a time, keep their timings, and compare what you tried.
+
+Run
+  dn build Backend.slnf                 same arguments as dotnet
+  dn test X.csproj --filter Foo
+  dn -- just add-migration-backend Foo  any other command that calls dotnet
+Options, before the command:
+  --try LABEL      label this run with what you are trying
+  --times N        run it N times
+  --before CMD     shell command to run before each run, not timed (e.g. "touch Foo.cs")
+  --a LABEL=CMD --b LABEL=CMD
+                   compare two variants fairly: alternate between them, --times rounds (default 5).
+                   CMD switches to that variant and is not timed; it may be empty. For example:
+                   dn --a "main=git checkout -q main" --b "mine=git checkout -q my-branch" build X
+
+Compare
+  dn try LABEL     label every run in this checkout from now on ('dn try' shows it, 'dn try --off' stops)
+  dn impact [ID]   per command: each label with its median time, against the first label
+                   (with ID: only the command of that run)
+  dn history [ID]  latest runs, or every run of the same command as run ID
+  dn show ID       details and slowest MSBuild targets of a run
+  dn diff ID ID    two runs side by side
+  dn drop ID       delete a run, for example one that something else slowed down
+
+Runs count as the same command when only -p:, -bl, -v, -clp or -m options differ. Failed and
+interrupted runs are kept, but never compared. The machine's load and power source change during
+the day, so trust an --a/--b comparison over two batches made at different times.
+
+One run is active at a time on this machine; others wait. dn also waits for dotnet commands
+started without it, but those do not wait for dn. 'run' and 'watch' go straight to dotnet,
+because they can stay up for hours. dn uses the SDK version that global.json asks for.
+Data is in ~/.local/state/dn (override with DN_HOME).
+"""
+import fcntl
+import os
+import re
+import resource
+import shlex
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from statistics import median
+from typing import NamedTuple
+
+HOME = Path(os.environ.get("DN_HOME", Path.home() / ".local/state/dn"))
+MSBUILD_VERBS = {"build", "test", "restore", "publish", "pack", "clean", "msbuild"}
+UNWRAPPED = re.compile(
+    r"^(\S*/)?dotnet (build|test|restore|publish|pack|clean|msbuild|format|ef)\b"
+    r"|^(\S*/)?(dotnet-ef|testhost)\b"
+)
+TUNING_OPTION = re.compile(r"^(--?|/)(p|property|bl|binaryLogger|v|verbosity|clp|consoleLoggerParameters|m|maxCpuCount)([:=].*)?$")
+
+
+class Timing(NamedTuple):
+    ms: int = 0
+    calls: int = 0
+
+
+class ChildResult(NamedTuple):
+    exit_code: int
+    interrupted: bool
+
+
+def say(text):
+    print(f"dn: {text}", file=sys.stderr, flush=True)
+
+
+def database():
+    HOME.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(HOME / "runs.db", timeout=30)
+    db.row_factory = sqlite3.Row
+    db.executescript(
+        """
+        create table if not exists runs (
+          id integer primary key, started text, key text, command text, label text, repo text, branch text,
+          sha text, dirty integer, waited real, seconds real, test_seconds real, cpu real, load real,
+          exit_code integer, interrupted integer, projects integer, compiled integer);
+        create table if not exists targets (run_id integer, name text, ms integer, calls integer);
+        create table if not exists labels (repo text primary key, label text);
+        """
+    )
+    if "power" not in {column["name"] for column in db.execute("pragma table_info(runs)")}:
+        db.execute("alter table runs add column power text")
+    return db
+
+
+def git(*args):
+    result = subprocess.run(["git", *args], capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def checkout():
+    return git("rev-parse", "--show-toplevel") or os.getcwd()
+
+
+def duration(seconds):
+    if seconds is None:
+        return "-"
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    seconds = round(seconds)
+    return f"{seconds // 60}m{seconds % 60:02d}s"
+
+
+def compiled(run):
+    return "-" if run["projects"] is None else f"{run['compiled']}/{run['projects']}"
+
+
+def sdk_environment():
+    env = dict(os.environ)
+    file = next((d / "global.json" for d in [Path.cwd(), *Path.cwd().parents] if (d / "global.json").exists()), None)
+    wanted = re.search(r'"version"\s*:\s*"(\d+\.\d+)\.', file.read_text()) if file else None
+    if not wanted:
+        return env
+    version = wanted[1]
+    major = version.split(".")[0]
+    current = shutil.which("dotnet")
+    candidates = []
+    if current:
+        folder = Path(current).resolve().parent
+        candidates += [folder, folder.parent / "libexec"]
+    for brew in ("/opt/homebrew/opt", "/usr/local/opt"):
+        candidates += [Path(brew, f"dotnet@{major}/libexec"), Path(brew, "dotnet/libexec")]
+    candidates += [Path("/usr/local/share/dotnet"), Path("/usr/share/dotnet"), Path.home() / ".dotnet"]
+    for root in candidates:
+        if (root / "dotnet").exists() and any((root / "sdk").glob(f"{version}.*")):
+            env["DOTNET_ROOT"] = str(root)
+            env["PATH"] = f"{root}{os.pathsep}{env['PATH']}"
+            return env
+    say(f"no .NET {version} SDK found, which {file} asks for")
+    return env
+
+
+def unwrapped_dotnet():
+    lines = subprocess.run(["ps", "-Ao", "pid=,args="], capture_output=True, text=True).stdout.splitlines()
+    for line in lines:
+        pid, _, args = line.strip().partition(" ")
+        if UNWRAPPED.search(args) and "nodemode" not in args.lower():
+            return f"pid {pid}: {args[:100]}"
+    return None
+
+
+def wait_for_turn(lock, command):
+    start = time.monotonic()
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.seek(0)
+        say(f"waiting for {lock.read().strip() or 'another run'}")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    lock.seek(0)
+    lock.truncate()
+    lock.write(f"pid {os.getpid()}: {shlex.join(command)} (in {os.getcwd()})")
+    lock.flush()
+
+    announced = False
+    while other := unwrapped_dotnet():
+        if not announced:
+            say(f"waiting for dotnet started without dn, {other}")
+            announced = True
+        time.sleep(2)
+    return time.monotonic() - start
+
+
+def comparison_key(command, before, root):
+    kept, skip = [], False
+    for index, arg in enumerate(command):
+        if skip:
+            skip = False
+        elif command[0] == "dotnet" and "--" not in command[:index] and (option := TUNING_OPTION.match(arg)):
+            # '-v minimal' and '--property X=1' have their value in the next argument.
+            skip = option[3] is None and option[2] in ("v", "verbosity", "property")
+        else:
+            kept.append(arg)
+    text = shlex.join(kept) + (f"  (before: {before})" if before else "")
+    where = os.path.relpath(os.getcwd(), os.path.realpath(root))
+    return ("" if where == "." else f"{where}$ ") + text.replace(root + "/", "")
+
+
+def with_performance_log(command, log):
+    if command[0] != "dotnet" or len(command) < 2 or command[1] not in MSBUILD_VERBS:
+        return command
+    if any(arg.endswith(".dll") for arg in command):
+        return command
+    end = command.index("--") if "--" in command else len(command)
+    return [*command[:end], f"-flp9:LogFile={log};Verbosity=quiet;PerformanceSummary", *command[end:]]
+
+
+def read_performance_log(log):
+    sections = {"Target": {}, "Task": {}}
+    current = None
+    if log.exists():
+        for line in log.read_text(errors="replace").splitlines():
+            if header := re.match(r"\s*(\w+) Performance Summary:", line):
+                current = sections.get(header[1])
+            elif current is not None and (row := re.match(r"\s*(\d+) ms\s+(\S+)\s+(\d+) calls", line)):
+                so_far = current.get(row[2], Timing())
+                current[row[2]] = Timing(so_far.ms + int(row[1]), so_far.calls + int(row[3]))
+    return sections["Target"], sections["Task"]
+
+
+def run_child(command, env):
+    received = []
+    child = None
+
+    def on_signal(number, _):
+        received.append(number)
+        # Ctrl-C in a terminal reaches the child by itself; a kill of dn has to be passed on.
+        if child and number != signal.SIGINT:
+            child.send_signal(number)
+
+    previous = {n: signal.signal(n, on_signal) for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        child = subprocess.Popen(command, env=env)
+        if received and received[0] != signal.SIGINT:
+            child.send_signal(received[0])
+        code = child.wait()
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    if received:
+        # dotnet exits with 0 when it is interrupted, so its own exit code cannot be trusted.
+        return ChildResult(128 + received[0], interrupted=True)
+    if code < 0:
+        return ChildResult(128 - code, interrupted=True)
+    return ChildResult(code, interrupted=False)
+
+
+def power_source():
+    if not shutil.which("pmset"):
+        return None
+    source = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True).stdout
+    settings = subprocess.run(["pmset", "-g"], capture_output=True, text=True).stdout
+    power = "mains" if "'AC Power'" in source else "battery" if "'Battery Power'" in source else None
+    return f"{power} low" if power and re.search(r"lowpowermode\s+1", settings) else power
+
+
+def cpu_seconds():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def execute(command, label, before, switch=None):
+    HOME.mkdir(parents=True, exist_ok=True)
+    env = {**sdk_environment(), "DN_ACTIVE": "1"}
+    if shutil.which(command[0], path=env["PATH"]) is None:
+        say(f"command not found: {command[0]}")
+        return 127
+    root = checkout()
+
+    with open(HOME / "lock", "a+") as lock, tempfile.TemporaryDirectory(prefix="dn-") as tmp:
+        waited = wait_for_turn(lock, command)
+        for setup in filter(None, (switch, before)):
+            if code := subprocess.run(setup, shell=True, env=env).returncode:
+                say(f"'{setup}' failed with exit code {code}")
+                return code
+        log = Path(tmp) / "performance.log"
+        run = {
+            "started": datetime.now().isoformat(" ", "seconds"), "key": comparison_key(command, before, root),
+            "command": shlex.join(command), "repo": root, "branch": git("branch", "--show-current"),
+            "sha": git("rev-parse", "--short", "HEAD"), "dirty": len(git("status", "--porcelain").splitlines()),
+            "waited": waited, "load": os.getloadavg()[0], "power": power_source(),
+        }
+        cpu, start = cpu_seconds(), time.monotonic()
+        result = run_child(with_performance_log(command, log), env)
+        run |= {"seconds": time.monotonic() - start, "cpu": cpu_seconds() - cpu, **result._asdict()}
+        try:
+            save_and_report(run, label, *read_performance_log(log))
+        except (sqlite3.Error, OSError) as error:
+            say(f"could not save this run: {error}")
+    return result.exit_code
+
+
+def save_and_report(run, label, targets, tasks):
+    db = database()
+    if label is None:
+        row = db.execute("select label from labels where repo = ?", (run["repo"],)).fetchone()
+        label = row["label"] if row else None
+    run |= {
+        "label": label,
+        "projects": targets["CoreCompile"].calls if "CoreCompile" in targets else None,
+        "compiled": tasks.get("Csc", Timing()).calls,
+        "test_seconds": targets["VSTest"].ms / 1000 if "VSTest" in targets else None,
+    }
+    # ResolveProjectReferences only waits for other projects, so its time says nothing.
+    slowest = sorted(((ms, n, c) for n, (ms, c) in targets.items() if n != "ResolveProjectReferences"), reverse=True)
+    with db:
+        run_id = db.execute(
+            f"insert into runs ({', '.join(run)}) values ({', '.join(':' + c for c in run)})", run
+        ).lastrowid
+        db.executemany("insert into targets values (?, ?, ?, ?)", [(run_id, n, ms, c) for ms, n, c in slowest[:20]])
+
+    line = f"run {run_id} took {duration(run['seconds'])}"
+    if run["test_seconds"] is not None:
+        line += f" ({duration(run['test_seconds'])} of it running tests)"
+    if run["waited"] > 1:
+        line += f" after waiting {duration(run['waited'])}"
+    if run["projects"] is not None:
+        line += f", compiled {compiled(run)} projects"
+    if run["interrupted"]:
+        line += ", interrupted"
+    elif run["exit_code"]:
+        line += f", exit code {run['exit_code']}"
+    else:
+        earlier = db.execute(
+            "select * from runs where key = ? and exit_code = 0 and id < ? order by id desc", (run["key"], run_id)
+        ).fetchall()
+        if earlier:
+            last = earlier[0]
+            line += f"; last time {duration(last['seconds'])} (run {last['id']}, compiled {compiled(last)})"
+            line += f", median of {len(earlier)} earlier: {duration(median(r['seconds'] for r in earlier))}"
+    say(line + (f" [{label}]" if label else ""))
+
+
+def find(db, run_id):
+    run = db.execute("select * from runs where id = ?", (int(run_id),)).fetchone()
+    if run is None:
+        sys.exit(f"dn: no run {run_id}")
+    return run
+
+
+def table(rows, right):
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]) - 1)]
+    for row in rows:
+        cells = [c.rjust(w) if i in right else c.ljust(w) for i, (c, w) in enumerate(zip(row, widths))]
+        print("  ".join([*cells, row[-1]]).rstrip())
+
+
+def result(run):
+    return "stopped" if run["interrupted"] else "ok" if run["exit_code"] == 0 else f"exit {run['exit_code']}"
+
+
+def history(db, run_id=None):
+    if run_id:
+        runs = db.execute("select * from runs where key = ? order by id desc", (find(db, run_id)["key"],))
+    else:
+        runs = db.execute("select * from runs order by id desc limit 25")
+    rows = [("ID", "STARTED", "TOOK", "TESTS", "COMPILED", "LOAD", "POWER", "RESULT", "TRIED", "COMMAND")]
+    for r in runs:
+        rows.append((str(r["id"]), r["started"][:16], duration(r["seconds"]), duration(r["test_seconds"]), compiled(r),
+                     f"{r['load']:.0f}", r["power"] or "-", result(r), (r["label"] or "-")[:40], r["command"]))
+    table(rows, right={0, 2, 3, 4, 5})
+
+
+def impact(db, run_id=None, only=None):
+    where, values = ("and key = ?", (find(db, run_id)["key"],)) if run_id else ("", ())
+    commands = {}
+    for run in db.execute(f"select * from runs where exit_code = 0 {where} order by id", values):
+        if only and run["label"] not in only:
+            continue
+        commands.setdefault(run["key"], {}).setdefault(run["label"] or "(no label)", []).append(run)
+    shown = {k: v for k, v in commands.items() if run_id or len(v) > 1}
+    if not shown:
+        print("Nothing to compare yet. Label runs with --try LABEL or 'dn try LABEL'; "
+              "a command needs successful runs under two labels.")
+    for key, labels in shown.items():
+        print(f"\n{key}")
+        rows = [("  TRIED", "RUNS", "MEDIAN", "RANGE", "TESTS", "COMPILED", "LOAD", "POWER", "AGAINST FIRST")]
+        first = first_power = None
+        for label, runs in labels.items():
+            times = [r["seconds"] for r in runs]
+            tests = [r["test_seconds"] for r in runs if r["test_seconds"] is not None]
+            power = {r["power"] or "-" for r in runs}
+            middle = median(times)
+            if first is None:
+                first, first_power, verdict = times, power, "-"
+            else:
+                change = (middle / median(first) - 1) * 100
+                verdict = f"{change:+.0f}%"
+                if min(len(times), len(first)) < 3:
+                    verdict += "  (too few runs: need 3 of each)"
+                elif min(times) <= max(first) and min(first) <= max(times):
+                    verdict += "  (ranges overlap: may be noise)"
+                if power != first_power:
+                    verdict += "  (different power source: not comparable)"
+            rows.append((f"  {label}", str(len(runs)), duration(middle), f"{duration(min(times))}-{duration(max(times))}",
+                         duration(median(tests)) if tests else "-", " ".join(sorted({compiled(r) for r in runs})),
+                         f"{median(r['load'] for r in runs):.0f}", "+".join(sorted(power)), verdict))
+        table(rows, right={1, 2, 3, 4, 5, 6})
+
+
+def targets_of(db, run_id):
+    rows = db.execute("select * from targets where run_id = ? order by ms desc", (int(run_id),))
+    return {r["name"]: r["ms"] / 1000 for r in rows}
+
+
+def details(run):
+    names = ("started", "command", "label", "repo", "branch", "sha", "dirty")
+    return {
+        **{n: str(run[n]) if run[n] not in (None, "") else "-" for n in names},
+        "result": result(run), "took": duration(run["seconds"]), "tests": duration(run["test_seconds"]),
+        "waited": duration(run["waited"]), "load": f"{run['load']:.0f}", "power": run["power"] or "-", "compiled": compiled(run),
+    }
+
+
+def show(db, run_id):
+    for name, value in details(find(db, run_id)).items():
+        print(f"{name:9} {value}")
+    if targets := targets_of(db, run_id):
+        print("\nslowest targets (summed over projects that build in parallel):")
+        for name, seconds in targets.items():
+            print(f"  {duration(seconds):>7}  {name}")
+
+
+def diff(db, first, second):
+    a, b = details(find(db, first)), details(find(db, second))
+    left, right = targets_of(db, first), targets_of(db, second)
+    names = sorted(left | right, key=lambda n: -max(left.get(n, 0), right.get(n, 0)))
+    rows = [("", f"run {first}", f"run {second}")]
+    rows += [(n, a[n][-50:], b[n][-50:]) for n in a]
+    rows += [(n, duration(left.get(n)), duration(right.get(n))) for n in names]
+    table(rows, right=set())
+
+
+def set_label(db, *words):
+    repo = checkout()
+    with db:
+        if words == ("--off",):
+            db.execute("delete from labels where repo = ?", (repo,))
+        elif words:
+            db.execute("insert or replace into labels values (?, ?)", (repo, " ".join(words)))
+    row = db.execute("select label from labels where repo = ?", (repo,)).fetchone()
+    print(f"runs in {repo} are labelled: {row['label']}" if row else f"runs in {repo} have no label")
+
+
+def drop(db, run_id):
+    find(db, run_id)
+    with db:
+        db.execute("delete from targets where run_id = ?", (int(run_id),))
+        db.execute("delete from runs where id = ?", (int(run_id),))
+    print(f"deleted run {run_id}")
+
+
+REPORTS = {"history": history, "impact": impact, "show": show, "diff": diff, "try": set_label, "drop": drop}
+
+
+def needs_no_lock(command):
+    if command[0] != "dotnet":
+        return False
+    return len(command) < 2 or command[1] in ("run", "watch") or command[1].startswith("-")
+
+
+def main():
+    args = sys.argv[1:]
+    options = {"--try": None, "--times": None, "--before": None, "--a": None, "--b": None}
+    while args and args[0] in options:
+        if len(args) < 2:
+            sys.exit(f"dn: {args[0]} needs a value")
+        options[args[0]], args = args[1], args[2:]
+    variants = [options["--a"], options["--b"]] if options["--a"] or options["--b"] else []
+    if variants and (options["--try"] or not all(v and re.match("[^=]+=", v) for v in variants)):
+        sys.exit("dn: a comparison needs both --a LABEL=CMD and --b LABEL=CMD, and no --try")
+    times = options["--times"] or ("5" if variants else "1")
+    if not times.isdigit() or times == "0":
+        sys.exit("dn: --times needs a number above 0")
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    if args[0] in REPORTS:
+        try:
+            REPORTS[args[0]](database(), *args[1:])
+        except (TypeError, ValueError):
+            sys.exit(f"dn: wrong arguments for '{args[0]}', see dn --help")
+        return 0
+
+    command = args[1:] if args[0] == "--" else ["dotnet", *args]
+    if not command:
+        sys.exit("dn: no command after --")
+    inside_dn_run = "DN_ACTIVE" in os.environ
+    if inside_dn_run:
+        os.execvp(command[0], command)
+    if needs_no_lock(command):
+        os.execvpe(command[0], command, sdk_environment())
+    rounds = [v.partition("=")[::2] for v in variants] or [(options["--try"], None)]
+    for _ in range(int(times)):
+        for label, switch in rounds:
+            if code := execute(command, label, options["--before"], switch):
+                return code
+    if variants:
+        db = database()
+        last = db.execute("select max(id) from runs where repo = ? and label = ?", (checkout(), rounds[1][0])).fetchone()
+        impact(db, last[0], [label for label, _ in rounds])
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())

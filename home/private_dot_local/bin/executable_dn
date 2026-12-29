@@ -344,7 +344,7 @@ def split_tuning_options(command):
             tuning[-1].append(arg)
         elif command[0] == "dotnet" and "--" not in command[:index] and (option := TUNING_OPTION.match(arg)):
             # '-v minimal' and '--property X=1' have their value in the next argument.
-            takes_value = option[3] is None and option[2] in ("v", "verbosity", "property")
+            takes_value = option[3] is None and option[2] in ("v", "verbosity", "p", "property")
             tuning.append([arg])
         else:
             work.append(arg)

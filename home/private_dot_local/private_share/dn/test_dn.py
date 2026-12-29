@@ -1,4 +1,3 @@
-"""Behaviour tests for dn. They use a fake dotnet, so no real build runs."""
 import fcntl
 import os
 import signal
@@ -235,6 +234,11 @@ class DnTest(unittest.TestCase):
         self.assertRegex(out, r"faster nodes -p:A=1\s+3 .* -\d+%\n")
         self.dn("build", "X")
         self.assertIsNone(self.rows()[-1]["label"])
+
+    def test_option_value_in_the_next_argument_is_part_of_the_option(self):
+        for option in (["-p", "A=1"], ["--property", "A=1"], ["-v", "q"]):
+            self.dn("build", "X", *option)
+        self.assertEqual({"dotnet build X"}, {r["key"] for r in self.rows()})
 
     def test_runs_with_other_build_options_are_not_mixed(self):
         self.dn("build", "X")

@@ -61,7 +61,7 @@ Before implementing or searching the codebase, confirm what I'm asking for. It's
 
 # .NET
 
-- Run every dotnet command through `baton`: `baton dotnet build X`, `baton dotnet test X --filter Y`. Do the same for a recipe or script that calls dotnet, such as `baton just RECIPE`. baton runs one dotnet command at a time across all sessions and saves each timing. `dn build X` is short for `baton dotnet build X`.
+- Run every dotnet command through `baton`: `baton dotnet build X`, `baton dotnet test X --filter Y`. Do the same for a recipe or script that calls dotnet, such as `baton just RECIPE`. baton runs at most two dotnet commands at a time across all sessions, and one at a time in each checkout. It saves each timing.
 - A command may wait its turn. Run it in the background or with a 10 minute tool timeout.
 - To judge a speed-up, alternate the variants with `baton --a "old=CMD" --b "new=CMD" dotnet build X`. `baton impact` compares the median time of each label. `baton history` lists the runs. `baton --help` explains the rest.
 

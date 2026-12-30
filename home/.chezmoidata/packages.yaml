@@ -137,7 +137,6 @@ packages:
     brews:
       - "anomalyco/tap/opencode"
       - "charmbracelet/tap/freeze"
-      - "djadmin/tap/fort"
       - "fluxcd/tap/flux"
       - "oven-sh/bun/bun"
     brw:

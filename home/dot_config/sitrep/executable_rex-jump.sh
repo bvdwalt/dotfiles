@@ -13,7 +13,7 @@ for wanted in "$key" "$SITREP_TICKET_KEY"; do
       # rex focus alone does not bring another session to the front, so ask the app to show it.
       app=$(rex client ls --json | jq -r 'first(.clients[] | select(.info.kind == "app" and .principal.transport == "unix") | .client_id) // empty')
       if [ -n "$app" ]; then
-        exec rex -C "$app" do session.select session_id="$session" window_id="$window" >/dev/null
+        exec rex -C "$app" "do" session.select session_id="$session" window_id="$window" >/dev/null
       fi
       exec rex focus -s "$session" "$window"
     fi

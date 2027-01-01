@@ -1,0 +1,61 @@
+connections:
+  - name: github
+    type: github
+  - name: linear
+    type: linear
+    env_file: ~/.config/linear/env
+    test_statuses: [QA]
+
+tabs:
+  - title: Attention
+    type: attention
+  - title: Tickets
+    type: tickets
+  - title: Snoozed
+    type: snoozed
+  - title: "Work: approved"
+    type: reviews
+    connection: github
+    filters: is:open author:@me org:hadriansecurity -is:draft review:approved
+  - title: "Work: changes"
+    type: reviews
+    connection: github
+    filters: is:open author:@me org:hadriansecurity review:changes_requested
+  - title: "Work: CI failing"
+    type: reviews
+    connection: github
+    filters: is:open author:@me org:hadriansecurity status:failure
+  - title: "Work: mine"
+    type: reviews
+    connection: github
+    filters: is:open author:@me org:hadriansecurity
+  - title: "Work: review"
+    type: reviews
+    connection: github
+    filters: is:open user-review-requested:@me org:hadriansecurity
+  - title: "Work: merged 2w"
+    type: reviews
+    connection: github
+    filters: >-
+      is:merged author:@me org:hadriansecurity
+      merged:>={{ nowModify "-2w" }}
+  - title: "Personal: mine"
+    type: reviews
+    connection: github
+    filters: is:open author:@me -org:hadriansecurity
+  - title: "Personal: bots"
+    type: reviews
+    connection: github
+    filters: >-
+      is:open archived:false
+      user:bvdwalt user:jigsmiths user:Zwoop-Labs
+      author:app/dependabot author:app/renovate
+
+alerts:
+  - connection: linear
+    show: terminal
+
+keys:
+  - key: J
+    name: rex tab
+    command: ~/.config/sitrep/rex-jump.sh

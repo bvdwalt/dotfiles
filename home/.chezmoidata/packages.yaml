@@ -214,6 +214,7 @@ packages:
       - "jigsmiths/tap/fennec"
       - "jigsmiths/tap/packrat"
       - "jigsmiths/tap/pgolifant" # olifant, the psql recorder
+      - "jigsmiths/tap/sitrep"
       - "keepassxc"
       - "localsend"
       - "notion-calendar"
